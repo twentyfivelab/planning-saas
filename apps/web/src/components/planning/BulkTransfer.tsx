@@ -3,7 +3,7 @@ import { useMemo, useState } from "react";
 import { Button, Callout, Field, Select } from "@/components/ui/primitives";
 import { useToast } from "@/components/ui/Toast";
 import { invalidate } from "@/lib/invalidate";
-import { Refusal, useConfirmed } from "./SwapDuplicate";
+import { needsMotive, Refusal, useConfirmed } from "./SwapDuplicate";
 
 type Item = { assignment_id: string; start: string; end: string; site_name: string; brands: string[]; locked: boolean };
 type Emp = { id: string; name: string; brands?: Record<string, string>; deleted_at?: string | null };
@@ -35,7 +35,7 @@ export function BulkTransfer({ periodId, owner, shifts, emps, onDone }: { period
       <div className="row" style={{ alignItems: "flex-end" }}>
         <Field label="Transférer à">{(p) => <Select {...p} value={to} disabled={!picked.length} onChange={(e) => { setTo(e.target.value); op.reset(); }}><option value="">Choisir…</option>{pool.map((e) => <option key={e.id} value={e.id}>{e.name}</option>)}</Select>}</Field>
         {op.refused?.code === "needs_confirmation" && op.refused.can_override
-          ? <Button variant="primary" onClick={() => go(true)} disabled={op.busy} aria-busy={op.busy}>Confirmer le transfert</Button>
+          ? <Button variant="primary" onClick={() => go(true)} disabled={op.busy || (needsMotive(op.refused) && !reason.trim())} aria-busy={op.busy}>Confirmer le transfert</Button>
           : <Button variant="primary" onClick={() => go(false)} disabled={!picked.length || !to || op.busy || op.refused?.code === "blocked"} aria-busy={op.busy}>Transférer {picked.length || ""} shift{picked.length > 1 ? "s" : ""}</Button>}
       </div>
       {op.refused && <Refusal r={op.refused} reason={reason} setReason={setReason} />}

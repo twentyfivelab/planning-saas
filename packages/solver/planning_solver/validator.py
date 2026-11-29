@@ -356,17 +356,14 @@ def violations(inp: SolverInput, assignments: List[Assignment]) -> List[Violatio
         for a in assignments:
             sl = slots[a.slot_id]
             scopes = [k for k in [sl.site, *sl.brands, *(f"{b}@{sl.site}" for b in sl.brands)] if k in inp.allowed_times]
-            if scopes and not any((sl.start, sl.end) in inp.allowed_times[k] for k in scopes):
+            if scopes and not sl.adhoc and not any((sl.start, sl.end) in inp.allowed_times[k] for k in scopes):
                 add("SCHEDULE_NOT_ALLOWED", f"SCHEDULE_NOT_ALLOWED: {a.slot_id} {sl.start:%H:%M}-{sl.end:%H:%M} hors horaires autorisés ({sl.site})",
                     a.employee_id, [a.slot_id], reached=f"{sl.start:%H:%M}-{sl.end:%H:%M}")
-    planned: Dict[str, int] = defaultdict(int)
-    for a in assignments:
-        for b, mi in a.allocations.items():
-            planned[b] += mi
     for b in inp.budgets:
-        if b.strict and planned[b.brand] > b.target_minutes:
-            add("BUDGET_EXCEEDED", f"BUDGET_EXCEEDED: {b.brand} {planned[b.brand]}>{b.target_minutes}",
-                limit=fmt_minutes(b.target_minutes), reached=fmt_minutes(planned[b.brand]))
+        got = sum(b.minutes_of(slots[a.slot_id].site, a.allocations) for a in assignments if a.slot_id in slots)
+        if b.strict and got > b.target_minutes:
+            add("BUDGET_EXCEEDED", f"BUDGET_EXCEEDED: {b.label} {got}>{b.target_minutes}",
+                limit=fmt_minutes(b.target_minutes), reached=fmt_minutes(got))
     return out
 
 

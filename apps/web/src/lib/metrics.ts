@@ -1,11 +1,24 @@
 import type { Assignment } from "./schedule";
 
-export type BudgetRow = { brand_code: string; target_minutes: number; requirements_defined: boolean };
+export type BudgetRow = { brand_code: string; site_code?: string | null; target_minutes: number; requirements_defined: boolean };
 
 export function plannedByBrand(a: Assignment[]): Record<string, number> {
   const out: Record<string, number> = {};
   for (const x of a) for (const [b, m] of Object.entries(x.allocations)) out[b] = (out[b] ?? 0) + m;
   return out;
+}
+
+/** Heures planifiées pour UN budget : la marque entière, ou la marque sur un site (même règle que le moteur et le contrôle). */
+export function plannedFor(a: Assignment[], row: BudgetRow): number {
+  let t = 0;
+  for (const x of a) if (row.brand_code in x.allocations && (!row.site_code || x.site === row.site_code)) t += x.allocations[row.brand_code];
+  return t;
+}
+
+/** Volume total sans double compte : budget de la marque entière s'il existe, sinon somme de ses volumes par site. */
+export function budgetVolume(rows: BudgetRow[], value: (r: BudgetRow) => number = (r) => r.target_minutes): number {
+  const whole = new Set(rows.filter((r) => !r.site_code).map((r) => r.brand_code));
+  return rows.filter((r) => !r.site_code || !whole.has(r.brand_code)).reduce((s, r) => s + value(r), 0);
 }
 
 export function hoursByEmployee(a: Assignment[]): { id: string; name: string; minutes: number; days: number }[] {

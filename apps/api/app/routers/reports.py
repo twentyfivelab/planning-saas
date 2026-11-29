@@ -130,9 +130,13 @@ def finance_report(ctx: Ctx, first: date, see_money: bool, scope: Optional[set] 
                     L["_margin_planned"] += minutes * (bill - cost)
                     L["_margin_actual"] += worked * (bill - cost)
     # heures demandées : budget mensuel de la marque ; heures commandées de la mission (sur toute la mission)
-    for bud in db.scalars(select(m.MonthlyBudget).where(m.MonthlyBudget.month == first)):
+    month_buds = list(db.scalars(select(m.MonthlyBudget).where(m.MonthlyBudget.month == first)))
+    whole = {x.brand_code for x in month_buds if x.site_code is None}
+    for bud in month_buds:
         if scope is not None and bud.brand_code not in scope:
             continue
+        if bud.site_code is not None and bud.brand_code in whole:
+            continue  # heures demandées : budget de la marque entière s'il existe, sinon somme de ses volumes par site (jamais les deux)
         b = brands.get(bud.brand_code)
         client = clients.get(b.client_id) if b is not None else None
         L = line("brand", bud.brand_code, b.name if b else bud.brand_code, client=client.name if client else None)
@@ -183,9 +187,11 @@ def dashboard(pid: str, day: Optional[date] = None, ctx: Ctx = Depends(require("
     hard = validate(inp, base)
     pending = [v for v in hard if v.startswith(("UNAVAILABLE", "EXCLUDED_FROM_PERIOD", "REST_WEEKDAY"))]  # titulaire qui ne peut plus assurer son shift
     budgets = []
-    planned_by_brand = mx["by_brand"]
-    for bud in ctx.db.scalars(select(m.MonthlyBudget).where(m.MonthlyBudget.month == p.start_date.replace(day=1))):
-        budgets.append({"brand": bud.brand_code, "target_minutes": bud.target_minutes, "planned_minutes": planned_by_brand.get(bud.brand_code, 0), "remaining_minutes": bud.target_minutes - planned_by_brand.get(bud.brand_code, 0), "strict": bud.strict})
+    slot_site = {s.id: s.site for s in inp.slots}
+    for bud in inp.budgets:  # marque entière ou un site de la marque : même calcul que le moteur et le contrôle (`minutes_of`)
+        got = sum(bud.minutes_of(slot_site.get(a.slot_id, ""), a.allocations) for a in base)
+        budgets.append({"brand": bud.label, "code": bud.brand, "site": bud.site, "target_minutes": bud.target_minutes, "planned_minutes": got,
+                        "remaining_minutes": bud.target_minutes - got, "strict": bud.strict})
     site_names = {s.code: s.name for s in ctx.db.scalars(select(m.Site))}
     see_money = has_permission(ctx.user.role, "finance.read")
     fin = finance_report(ctx, p.start_date.replace(day=1), see_money) if has_permission(ctx.user.role, "reports.read") else None

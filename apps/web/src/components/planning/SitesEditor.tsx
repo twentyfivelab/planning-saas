@@ -10,11 +10,14 @@ import { invalidate } from "@/lib/invalidate";
 import { monthLabel } from "@/lib/months";
 import { IntegrationModal, type Added } from "@/components/planning/IntegrationModal";
 import { endFor, fmtDuration, shiftMinutes } from "@/lib/hours";
+import { parseDetail, type AssignDetail } from "@/lib/manualShift";
+import { RuleAlert } from "@/components/planning/RuleAlert";
 
-type Animation = { id: string; code: string; brands: { code: string; name: string }[]; cobranded?: boolean; start: string; end: string; break_minutes: number; weekdays: number[]; headcount: number; mandatory: boolean; valid_from: string | null; valid_to: string | null; shared_schedule: boolean; hypothesis: boolean };
+type Exc = { day: string; kind: "cancel" | "change" | "add"; label: string; note: string | null; headcount: number | null; start?: string; end?: string; break_minutes?: number; effective_minutes?: number };
+type Animation = { id: string; code: string; brands: { code: string; name: string }[]; cobranded?: boolean; exceptions?: Exc[]; start: string; end: string; break_minutes: number; weekdays: number[]; headcount: number; mandatory: boolean; valid_from: string | null; valid_to: string | null; shared_schedule: boolean; hypothesis: boolean };
 type SiteRow = { code: string; name: string; archived: boolean; archived_from: string | null; animations: Animation[] };
 type Cobranding = { partner: string | null; partner_name: string | null; share: number; since: string | null; authorized_both: number | null; history: { from: string; partner: string | null; share: number }[] };
-type BrandRow = { code: string; name: string; group_code: string | null; archived: boolean; archived_from: string | null; authorized_employees: number; base_budget_minutes?: number | null; cobranding?: Cobranding };
+type BrandRow = { code: string; name: string; group_code: string | null; archived: boolean; archived_from: string | null; authorized_employees: number; base_budget_minutes?: number | null; cobranding?: Cobranding; base_site_budgets?: Record<string, number>; sites?: string[] };
 type Catalog = { month: string | null; sites: SiteRow[]; brands: BrandRow[] };
 const DOW = ["Lun", "Mar", "Mer", "Jeu", "Ven", "Sam", "Dim"];
 
@@ -65,7 +68,8 @@ export function SitesEditor({ month, canEdit }: { month: string; canEdit: boolea
                 <tr key={b.code}>
                   <td className="cell-main"><span className="row" style={{ flexWrap: "nowrap" }}><i className="dot" style={{ ["--c" as string]: brandColor(b.code) }} /><strong>{b.name}</strong></span></td>
                   <td data-label="Groupe">{b.group_code ?? "—"}</td>
-                  <td data-label="Budget de base"><BaseBudget b={b} canEdit={canEdit && !b.archived} run={run} /></td>
+                  <td data-label="Budget de base"><BaseBudget b={b} canEdit={canEdit && !b.archived} run={run} />
+                    {((b.sites ?? []).length > 1 || Object.keys(b.base_site_budgets ?? {}).length > 0) && <BaseSiteBudgets b={b} canEdit={canEdit && !b.archived} run={run} />}</td>
                   <td data-label="Autorisés" className="num">{b.authorized_employees}</td>
                   <td data-label="Co-branding">{b.cobranding?.partner ? <Badge tone="info">avec {b.cobranding.partner_name} · {b.cobranding.share} %</Badge> : <span className="faint">—</span>}</td>
                   <td data-label="Statut">{b.archived ? <Badge>Archivée depuis {monthLabel(b.archived_from!.slice(0, 7))}</Badge> : <Badge tone="ok">Active</Badge>}</td>
@@ -133,10 +137,14 @@ function AnimationRow({ a, month, canEdit, run }: { a: Animation; month: string;
   const dirty = JSON.stringify(v) !== JSON.stringify(init);
   const h = shiftMinutes(v.start, v.end, v.break_minutes);
   const brand = a.brands.map((b) => b.name).join(" + ");
+  const [exc, setExc] = useState(false);
+  const n = a.exceptions?.length ?? 0;
   return (
     <tr>
       <td className="cell-main"><span className="row" style={{ flexWrap: "nowrap" }}><i className="dot" style={{ ["--c" as string]: brandColor(a.brands[0]?.code ?? "") }} /><strong>{brand}</strong></span>
-        {a.hypothesis && <Badge tone="warn">Horaire supposé</Badge>}{a.valid_from && <span className="faint"> depuis {monthLabel(a.valid_from.slice(0, 7))}</span>}</td>
+        {a.hypothesis && <Badge tone="warn">Horaire supposé</Badge>}{a.valid_from && <span className="faint"> depuis {monthLabel(a.valid_from.slice(0, 7))}</span>}
+        {n > 0 && <div className="row" style={{ marginTop: "var(--sp-1)" }} data-testid="exception-badges">{a.exceptions!.map((x) => <Badge key={x.day} tone={x.kind === "cancel" ? "warn" : "info"}>{x.day.slice(8, 10)}/{x.day.slice(5, 7)} · {x.label}</Badge>)}</div>}
+        <ExceptionsModal open={exc} a={a} brand={brand} month={month} canEdit={canEdit} onClose={() => setExc(false)} run={run} /></td>
       <td data-label="Horaire"><div className="row" style={{ flexWrap: "nowrap" }}>
         <Input aria-label={`Début ${brand}`} type="time" value={v.start} disabled={!canEdit} onChange={(e) => setV({ ...v, start: e.target.value })} style={{ width: "7rem" }} />–
         <Input aria-label={`Fin ${brand}`} type="time" value={v.end} disabled={!canEdit} onChange={(e) => setV({ ...v, end: e.target.value })} style={{ width: "7rem" }} /></div>
@@ -149,9 +157,82 @@ function AnimationRow({ a, month, canEdit, run }: { a: Animation; month: string;
       <td data-label="Obligatoire"><input type="checkbox" aria-label={`Obligatoire ${brand} ${a.start}`} checked={v.mandatory} disabled={!canEdit} onChange={(e) => setV({ ...v, mandatory: e.target.checked })} /></td>
       <td>{canEdit && <div className="row" style={{ flexWrap: "nowrap" }}>
         <Button size="sm" variant="primary" disabled={!dirty || !v.weekdays.length} onClick={() => run(() => api(`/catalog/animations/${a.id}`, { method: "PATCH", json: { from_month: month, start: v.start, end: v.end, break_minutes: v.break_minutes, weekdays: v.weekdays, headcount: v.headcount, mandatory: v.mandatory } }), `${brand} : modification enregistrée à partir de ${monthLabel(month)}.`)}>Enregistrer</Button>
+        <Button size="sm" onClick={() => setExc(true)}>Exceptions{n ? ` (${n})` : ""}</Button>
         <Button size="sm" onClick={() => run(() => api(`/catalog/animations/${a.id}?from_month=${month}`, { method: "DELETE" }), `${brand} ${a.start}–${a.end} arrêté à partir de ${monthLabel(month)}.`)}>Arrêter</Button>
-      </div>}</td>
+      </div>}{!canEdit && n > 0 && <Button size="sm" onClick={() => setExc(true)}>Exceptions ({n})</Button>}</td>
     </tr>
+  );
+}
+
+/** Exceptions ponctuelles d'une animation : UNE date annulée, modifiée (horaires, pause, nombre de personnes) ou ajoutée, sans changer le
+ *  reste de l'animation. Le serveur contrôle l'effet sur les shifts déjà attribués AVANT d'enregistrer (disponibilités, autorisations, repos,
+ *  plafonds, conflits) : rien n'est modifié sans confirmation ; une règle non dérogeable bloque. Chaque exception est inscrite à l'historique. */
+function ExceptionsModal({ open, a, brand, month, canEdit, onClose, run }: { open: boolean; a: Animation; brand: string; month: string; canEdit: boolean; onClose: () => void; run: (f: () => Promise<unknown>, msg: string) => Promise<void> }) {
+  const first = `${month}-01`;
+  const last = new Date(Number(month.slice(0, 4)), Number(month.slice(5, 7)), 0).getDate();
+  const empty = { day: first, kind: "change" as Exc["kind"], start: a.start, end: a.end, break_minutes: a.break_minutes, headcount: a.headcount, note: "" };
+  const [v, setV] = useState(empty);
+  const [busy, setBusy] = useState(false); const [err2, setErr2] = useState("");
+  const [problem, setProblem] = useState<{ d: AssignDetail; retry: (reason: string) => Promise<void> } | null>(null);
+  const [reason, setReason] = useState("");
+  useEffect(() => { if (open) { setV(empty); setProblem(null); setErr2(""); setReason(""); } }, [open]); // eslint-disable-line react-hooks/exhaustive-deps
+  const wd = (iso: string) => (new Date(`${iso}T12:00:00`).getDay() + 6) % 7;
+  const usual = a.weekdays.includes(wd(v.day));
+  const h = shiftMinutes(v.start, v.end, v.break_minutes);
+  const label = (iso: string) => new Date(`${iso}T12:00:00`).toLocaleDateString("fr-CH", { weekday: "long", day: "numeric", month: "long" });
+  async function send(f: (force: boolean, reason: string) => Promise<unknown>, ok: string) {
+    setBusy(true); setErr2("");
+    try { await f(false, ""); setProblem(null); await run(async () => undefined, ok); }
+    catch (e) {
+      const d = parseDetail(e);
+      if (d && d.issues) setProblem({ d, retry: async (r) => { setBusy(true); try { await f(true, r); setProblem(null); await run(async () => undefined, ok); } catch (x) { setErr2(err(x)); } finally { setBusy(false); } } });
+      else setErr2(err(e));
+    } finally { setBusy(false); }
+  }
+  const save = () => {
+    const body = v.kind === "cancel" ? { kind: "cancel", note: v.note || null } : { kind: v.kind, start: v.start, end: v.end, break_minutes: v.break_minutes, headcount: v.headcount, note: v.note || null };
+    void send((force, r) => api(`/catalog/animations/${a.id}/exceptions/${v.day}`, { method: "PUT", json: { ...body, force, reason: r || null } }),
+      `${brand} — ${label(v.day)} : exception enregistrée (les autres jours ne changent pas).`);
+  };
+  const remove = (day: string) => void send((force, r) => api(`/catalog/animations/${a.id}/exceptions/${day}?force=${force}${r ? `&reason=${encodeURIComponent(r)}` : ""}`, { method: "DELETE" }),
+    `${brand} — ${label(day)} : retour à l'animation habituelle.`);
+  const kinds: [Exc["kind"], string][] = usual ? [["change", "Modifier ce jour-là"], ["cancel", "Annuler ce jour-là"]] : [["add", "Journée exceptionnelle"]];
+  useEffect(() => { if (!kinds.some(([k]) => k === v.kind)) setV((x) => ({ ...x, kind: kinds[0][0] })); }, [usual]); // eslint-disable-line react-hooks/exhaustive-deps
+  return (
+    <Modal open={open} onClose={() => !busy && onClose()} title={`Exceptions ponctuelles — ${brand}`}
+      description={`Habituellement ${a.start}–${a.end}, pause ${a.break_minutes} min, ${a.headcount} personne(s). Une exception ne change que la date choisie.`}>
+      <div className="stack" data-testid="animation-exceptions">
+        {(a.exceptions?.length ?? 0) === 0 ? <p className="muted">Aucune exception en {monthLabel(month)}.</p> : (
+          <ul className="stack" style={{ listStyle: "none", margin: 0, padding: 0, gap: "var(--sp-1)" }} aria-label="Exceptions du mois">{a.exceptions!.map((x) => (
+            <li key={x.day} className="row spread"><span><strong>{label(x.day)}</strong> · <Badge tone={x.kind === "cancel" ? "warn" : "info"}>{x.label}</Badge>
+              {x.kind !== "cancel" && <span className="faint"> {x.start}–{x.end}, pause {x.break_minutes} min{x.headcount ? `, ${x.headcount} personne(s)` : ""} · {fmtDuration(x.effective_minutes ?? 0)} comptées</span>}
+              {x.note && <span className="faint"> — {x.note}</span>}</span>
+              {canEdit && <Button size="sm" variant="ghost" disabled={busy} onClick={() => remove(x.day)} aria-label={`Retirer l'exception du ${label(x.day)}`}>Retirer</Button>}</li>))}</ul>)}
+        {canEdit && !problem && (
+          <fieldset className="sheet-section"><legend className="h2">Nouvelle exception</legend>
+            <div className="row" style={{ alignItems: "flex-end" }}>
+              <Field label="Date">{(p) => <Input {...p} type="date" min={first} max={`${month}-${String(last).padStart(2, "0")}`} value={v.day} onChange={(e) => setV({ ...v, day: e.target.value || first })} />}</Field>
+              <Field label="Type d'exception">{(p) => <Select {...p} value={v.kind} onChange={(e) => setV({ ...v, kind: e.target.value as Exc["kind"] })}>{kinds.map(([k, l]) => <option key={k} value={k}>{l}</option>)}</Select>}</Field>
+            </div>
+            <p className="help">{label(v.day)} : {usual ? "jour habituel de l'animation" : "l'animation ne fonctionne pas ce jour-là d'habitude"}.</p>
+            {v.kind !== "cancel" && <>
+              <div className="row" style={{ alignItems: "flex-end" }}>
+                <Field label="Début">{(p) => <Input {...p} type="time" value={v.start} onChange={(e) => setV({ ...v, start: e.target.value })} />}</Field>
+                <Field label="Fin">{(p) => <Input {...p} type="time" value={v.end} onChange={(e) => setV({ ...v, end: e.target.value })} />}</Field>
+                <Field label="Pause (min)">{(p) => <Input {...p} type="number" min={0} max={240} value={v.break_minutes} onChange={(e) => setV({ ...v, break_minutes: Math.max(0, Number(e.target.value) || 0) })} style={{ width: "6rem" }} />}</Field>
+                <Field label="Personnes ce jour-là">{(p) => <Input {...p} type="number" min={1} max={50} value={v.headcount} onChange={(e) => setV({ ...v, headcount: Math.max(1, Number(e.target.value) || 1) })} style={{ width: "6rem" }} />}</Field>
+              </div>
+              <DayLength start={v.start} end={v.end} brk={v.break_minutes} onEnd={(end) => setV({ ...v, end })} />
+              <span className="help" data-testid="exception-hours">{fmtDuration(h.counted)} comptées ce jour-là</span>
+            </>}
+            <Field label="Motif (visible dans l'historique)">{(p) => <Input {...p} value={v.note} maxLength={200} onChange={(e) => setV({ ...v, note: e.target.value })} placeholder="ex. inventaire, fermeture du magasin" />}</Field>
+            {err2 && <Callout kind="bad">{err2}</Callout>}
+            <div className="row modal-actions"><Button onClick={onClose} disabled={busy}>Fermer</Button><Button variant="primary" onClick={save} disabled={busy} aria-busy={busy}>Enregistrer l&apos;exception</Button></div>
+          </fieldset>)}
+        {problem && <RuleAlert d={problem.d} reason={reason} setReason={setReason} busy={busy} error={err2} onCancel={() => { setProblem(null); setErr2(""); }} onConfirm={() => void problem.retry(reason)} />}
+        {!canEdit && <div className="row modal-actions"><Button onClick={onClose}>Fermer</Button></div>}
+      </div>
+    </Modal>
   );
 }
 
@@ -226,6 +307,38 @@ function AuthorizeModal({ brand, onClose, onDone }: { brand: BrandRow | null; on
         <div className="row modal-actions"><Button onClick={onClose} disabled={busy}>Fermer</Button></div>
       </div>}
     </Modal>
+  );
+}
+
+/** Volumes de base PAR SITE d'une marque présente sur plusieurs sites (ex. Ploom : 720 h GVA3, 480 h GVA9) : préremplis dans chaque NOUVEAU
+ *  mois, ajustables mois par mois dans la préparation du mois. Les mois déjà créés ne changent jamais. */
+function BaseSiteBudgets({ b, canEdit, run }: { b: BrandRow; canEdit: boolean; run: (f: () => Promise<unknown>, msg: string) => Promise<void> }) {
+  const sites = [...new Set([...(b.sites ?? []), ...Object.keys(b.base_site_budgets ?? {})])].sort();
+  return (
+    <div className="stack" style={{ gap: 2, marginTop: "var(--sp-1)" }} data-testid={`base-sites-${b.code}`}>
+      <span className="label">Par site</span>
+      {sites.map((site) => <BaseSite key={site} b={b} site={site} canEdit={canEdit} run={run} />)}
+    </div>
+  );
+}
+
+function BaseSite({ b, site, canEdit, run }: { b: BrandRow; site: string; canEdit: boolean; run: (f: () => Promise<unknown>, msg: string) => Promise<void> }) {
+  const cur = b.base_site_budgets?.[site] ?? null;
+  const [h, setH] = useState(cur === null ? "" : String(cur / 60));
+  useEffect(() => setH(cur === null ? "" : String(cur / 60)), [cur]);
+  const commit = () => {
+    const v = h.trim();
+    if ((v === "" && cur === null) || (v !== "" && Math.round(Number(v) * 60) === cur) || (v !== "" && !(Number(v) >= 0))) return;
+    void run(() => api(`/catalog/brands/${encodeURIComponent(b.code)}`, { method: "PATCH", json: { base_site_hours: { [site]: v === "" ? null : Number(v) } } }),
+      v === "" ? `Volume de base de ${b.name} à ${site} retiré.` : `Volume de base de ${b.name} à ${site} : ${v} h (nouveaux mois uniquement).`);
+  };
+  return (
+    <span className="row" style={{ flexWrap: "nowrap" }}>
+      <Badge>{site}</Badge>
+      <Input aria-label={`Volume de base ${b.name} à ${site} (heures par mois)`} type="number" min={0} step={0.5} value={h} disabled={!canEdit} placeholder="—"
+        onChange={(e) => setH(e.target.value)} onBlur={commit} onKeyDown={(e) => { if (e.key === "Enter") commit(); }} style={{ width: "6.5rem" }} />
+      <span className="faint">h</span>
+    </span>
   );
 }
 

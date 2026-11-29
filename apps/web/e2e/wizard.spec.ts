@@ -240,7 +240,11 @@ test("7-8. décembre : modifier une indisponibilité et transférer un shift ; t
   const accept = dlg.getByRole("button", { name: "Accepter quand même" });
   const toast = page.getByText(new RegExp(`transféré à ${to.name}`));
   await expect(toast.or(accept).first()).toBeVisible(); // alerte éventuelle (dérogation) ou transfert direct
-  if (await accept.isVisible()) await accept.click();
+  if (await accept.isVisible()) {
+    const motive = dlg.getByLabel(/Motif de la dérogation/);
+    if (await motive.isVisible()) await motive.fill("Essai e2e"); // dérogation : motif obligatoire
+    await accept.click();
+  }
   await expect(toast).toBeVisible();
   // persistance : actualisation complète
   await page.reload(); await page.waitForLoadState("networkidle");

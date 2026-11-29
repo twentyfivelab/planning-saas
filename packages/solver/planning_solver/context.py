@@ -175,7 +175,7 @@ def prepare(inp: SolverInput) -> Prepared:
     # respectées : hors de l'effectif du mois, contrat terminé, retiré de l'équipe (aucun shift possible, donc aucune cible). Jamais le
     # poids d'allocation : ni ancienneté ni mérite ne créent de priorité automatique.
     supply = sum(s.effective_minutes for s in inp.slots if s.mandatory)
-    supply += sum(b.target_minutes for b in inp.budgets if b.brand in optional_brands)
+    supply += budget_volume(inp.budgets, optional_brands)
     caps: Dict[str, int] = {}
     explicit: Dict[str, int] = {}
     f_days: Dict[str, Dict[date, int]] = {}
@@ -413,6 +413,13 @@ def common_targets(supply: int, caps: Dict[str, int], explicit: Dict[str, int], 
     refs = {i: (contract[i] if i in explicit else (common if i in pool else 0)) for i in ids}
     return targets, refs
 
+
+def budget_volume(budgets, brands) -> int:
+    """Volume visé par les budgets des marques `brands`, sans double compte : le budget de la marque entière s'il existe, sinon la somme
+    des volumes de ses sites (ex. Ploom : 720 h GVA3 + 480 h GVA9)."""
+    whole = {b.brand: b.target_minutes for b in budgets if b.site is None and b.brand in brands}
+    sites = sum(b.target_minutes for b in budgets if b.site is not None and b.brand in brands and b.brand not in whole)
+    return sum(whole.values()) + sites
 
 def counted_minutes(prep: "Prepared", slot_ids) -> int:
     """Volume qui fixe la cible commune : shifts obligatoires et besoins optionnels des marques ayant un budget (les besoins optionnels

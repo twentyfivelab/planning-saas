@@ -148,15 +148,12 @@ class Evaluator:
 
     def _budget_terms(self, filled) -> Dict[str, int]:
         out: Dict[str, int] = defaultdict(int)
-        planned: Dict[str, int] = defaultdict(int)
-        for sid in filled:
-            for b, mi in self.prep.slots[sid].allocations.items():
-                planned[b] += mi
         for b in self.inp.budgets:
+            got = sum(b.minutes_of(self.prep.slots[sid].site, self.prep.slots[sid].allocations) for sid in filled)
             if not b.strict:
-                out["budget_over"] += self.W["budget_over"] * max(0, _ceil_div(planned[b.brand] - b.target_minutes, 60))
+                out["budget_over"] += self.W["budget_over"] * max(0, _ceil_div(got - b.target_minutes, 60))
             if b.brand in self.prep.optional_brands:
-                out["budget"] += self.W["budget"] * max(0, _ceil_div(b.target_minutes - planned[b.brand], 60))
+                out["budget"] += self.W["budget"] * max(0, _ceil_div(b.target_minutes - got, 60))
         return out
 
     def _stagger(self, filled) -> int:

@@ -81,10 +81,10 @@ function RequestCard({ r, canDecide, onChanged }: { r: Req; canDecide: boolean; 
       {err && <Callout kind="bad" title="Décision non enregistrée">{err}</Callout>}
       {r.status === "pending" && canDecide && (
         <div className="row" style={{ alignItems: "flex-end", marginTop: "var(--sp-2)" }}>
-          <Field label="Message au collaborateur (facultatif)">{(p) => <Input {...p} value={note} maxLength={500} onChange={(e) => setNote(e.target.value)} style={{ minWidth: "16rem" }} />}</Field>
+          <Field label={refused?.code === "needs_confirmation" && refused.issues.some((i) => i.level === "override") ? "Motif de la dérogation (obligatoire, visible par le collaborateur)" : "Message au collaborateur (facultatif)"}>{(p) => <Input {...p} value={note} maxLength={500} onChange={(e) => setNote(e.target.value)} style={{ minWidth: "16rem" }} />}</Field>
           <Button onClick={() => decide(false)} disabled={busy}>Refuser</Button>
           {refused?.code === "needs_confirmation" && refused.can_override
-            ? <Button variant="primary" onClick={() => decide(true, true)} disabled={busy} aria-busy={busy}>Confirmer et approuver</Button>
+            ? <Button variant="primary" onClick={() => decide(true, true)} disabled={busy || (refused.issues.some((i) => i.level === "override") && !note.trim())} aria-busy={busy}>Confirmer et approuver</Button>
             : <Button variant="primary" onClick={() => decide(true)} disabled={busy || !!r.stale || refused?.code === "blocked"} aria-busy={busy}>Approuver</Button>}
         </div>)}
       {r.status === "pending" && !canDecide && <p className="help">Votre rôle ne permet pas d&apos;approuver un échange.</p>}

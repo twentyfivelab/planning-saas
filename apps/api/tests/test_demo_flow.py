@@ -225,7 +225,11 @@ def test_schedule_outside_allowed_hours_rejected_for_planner_allowed_for_admin_o
     bad = p.patch(f"/shifts/{a['shift_id']}", json={"start_time": "09:00:00", "end_time": "18:00:00", "break_minutes": 60})
     assert bad.status_code == 422 and "Horaires autorisés : 08:00–17:00" in bad.json()["detail"]
     assert owner.get(f"/shifts/{a['shift_id']}/allowed-times").json()["can_override"] is True
-    ok = owner.patch(f"/shifts/{a['shift_id']}", json={"start_time": "09:00:00", "end_time": "18:00:00", "break_minutes": 60})
+    hors = {"start_time": "09:00:00", "end_time": "18:00:00", "break_minutes": 60}
+    nok = owner.patch(f"/shifts/{a['shift_id']}", json=hors)  # hors grille : dérogation explicite exigée, rien n'est enregistré avant
+    assert nok.status_code == 409 and any(i["code"] == "SCHEDULE_NOT_ALLOWED" for i in nok.json()["detail"]["issues"])
+    assert owner.patch(f"/shifts/{a['shift_id']}", json={**hors, "force": True}).json()["detail"]["code"] == "reason_required"  # et motivée
+    ok = owner.patch(f"/shifts/{a['shift_id']}", json={**hors, "force": True, "reason": "ouverture tardive"})
     assert ok.status_code == 200
     assert owner.patch(f"/shifts/{a['shift_id']}", json={"start_time": "08:00:00", "end_time": "17:00:00", "break_minutes": 60}).status_code == 200
     assert any(x["action"] == "shift.schedule_override" for x in owner.get("/audit").json())

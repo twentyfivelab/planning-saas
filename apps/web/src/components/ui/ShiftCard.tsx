@@ -16,7 +16,7 @@ export function ShiftCard({ a, size = "sm", alerts = [], dragging, draggable, on
   // nom accessible = le texte visible lui-même (WCAG 2.5.3 : une commande vocale qui dit ce qu'elle voit active la carte), suivi de
   // précisions réservées aux lecteurs d'écran (collaborateur, durée, pause, verrouillage, alertes) ; aucun aria-label qui le remplacerait
   const siteShown = !a.site.split("/").every((p) => brands.includes(p));
-  const details = `${showEmployee ? "" : `, ${a.employee}`}${siteShown ? "" : `, ${a.site}`}, ${fmtHM(a.effective_minutes)} effectives, pause ${a.break_minutes} min${a.locked ? ", verrouillé" : ""}${alerts.length ? `, ${alerts.length} alerte(s)` : ""}`;
+  const details = `${showEmployee ? "" : `, ${a.employee}`}${siteShown ? "" : `, ${a.site}`}, ${fmtHM(a.effective_minutes)} effectives, pause ${a.break_minutes} min${a.locked ? ", verrouillé" : ""}${a.exception ? `, exception : ${a.exception.label.toLowerCase()}` : ""}${alerts.length ? `, ${alerts.length} alerte(s)` : ""}`;
   return (
     <button type="button" className={`shift ${size === "lg" ? "shift-lg" : ""}`} style={brandVars(brand)} draggable={draggable} data-dragging={dragging || undefined}
       data-assignment={a.assignment_id} data-locked={a.locked || undefined} data-alert={alerts.length > 0 || undefined} title={alerts.join("\n") || undefined}
@@ -25,6 +25,7 @@ export function ShiftCard({ a, size = "sm", alerts = [], dragging, draggable, on
         <span>{timeShort(a.start)}–{timeShort(a.end)}</span>
         <span className="shift-flags" aria-hidden="true">
           {a.locked && <Tooltip text="Verrouillé : conservé lors d'une réoptimisation"><Icon name="lock" size={12} /></Tooltip>}
+          {a.exception && <Tooltip text={`Exception ponctuelle : ${a.exception.label}${a.exception.note ? ` — ${a.exception.note}` : ""}`}><span className="exc-mark" data-testid="exception-mark" aria-hidden="true">!</span></Tooltip>}
           {alerts.length > 0 && <Icon name="alert" size={12} style={{ color: "var(--warn)" }} />}
         </span>
       </span>

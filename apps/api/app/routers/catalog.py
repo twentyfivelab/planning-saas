@@ -44,6 +44,10 @@ def catalog(month: Optional[str] = None, ctx: Ctx = Depends(require("referential
         uses[r.template_id] = uses.get(r.template_id, 0) + 1
     brands = {b.code: b for b in ctx.db.scalars(select(m.Brand))}
     ref = first or date.today().replace(day=1)  # co-branding affiché : celui du mois consulté (sinon du mois en cours)
+    exc_by_code: dict = {}
+    for x in ctx.db.scalars(select(m.RequirementException).order_by(m.RequirementException.day)):
+        if first is None or (first <= x.day <= (first.replace(day=28) + timedelta(days=4)).replace(day=1) - timedelta(days=1)):
+            exc_by_code.setdefault(x.requirement_code, []).append(x)
     anim: dict = {}
     for r in ctx.db.scalars(select(m.StaffingRequirement).order_by(m.StaffingRequirement.code)):
         if not _in_month(r, first):
@@ -55,7 +59,8 @@ def catalog(month: Optional[str] = None, ctx: Ctx = Depends(require("referential
             "start": t.start_time.isoformat()[:5], "end": t.end_time.isoformat()[:5], "break_minutes": t.break_minutes,
             "weekdays": sorted(r.weekdays or []), "dates": r.dates or [], "headcount": r.headcount or 1, "mandatory": r.mandatory,
             "valid_from": r.valid_from.isoformat() if r.valid_from else None, "valid_to": r.valid_to.isoformat() if r.valid_to else None,
-            "shared_schedule": uses.get(r.template_id, 0) > 1, "hypothesis": t.is_hypothesis})
+            "shared_schedule": uses.get(r.template_id, 0) > 1, "hypothesis": t.is_hypothesis,
+            "exceptions": [_exc_view(x, t) for x in exc_by_code.get(r.code, []) if (r.valid_from is None or r.valid_from <= x.day) and (r.valid_to is None or x.day <= r.valid_to)]})
     n_auth: dict = {}
     both: dict = {}  # personnes autorisées pour les DEUX marques d'un couple (seules à pouvoir tenir un shift commun)
     for e in ctx.db.scalars(select(m.Employee).where(m.Employee.active.is_(True), m.Employee.deleted_at.is_(None))):
@@ -70,8 +75,14 @@ def catalog(month: Optional[str] = None, ctx: Ctx = Depends(require("referential
     return {"month": first.isoformat() if first else None, "sites": sites,
             "brands": [{"code": b.code, "name": b.name, "group_code": b.group_code, "base_budget_minutes": b.base_budget_minutes, "archived_from": b.archived_from.isoformat() if b.archived_from else None,
                         "archived": bool(b.archived_from and first and b.archived_from <= first), "authorized_employees": n_auth.get(b.code, 0),
-                        "cobranding": _cobranding_view(b, brands, ref, both)}
+                        "cobranding": _cobranding_view(b, brands, ref, both), "base_site_budgets": b.base_site_budgets or {},
+                        "sites": sorted({s for s, lst in anim.items() for a in lst if b.code in [x["code"] for x in a["brands"]]})}
                        for b in sorted(brands.values(), key=lambda x: (x.group_code or "~", x.name))]}
+
+
+def _exc_view(x, t):
+    from .animation_exceptions import _view
+    return _view(x, t)
 
 
 def _cobranding_view(b: m.Brand, brands: dict, ref: date, both: dict) -> dict:
@@ -189,6 +200,7 @@ class BrandPatch(BaseModel):
     archived_from: Optional[str] = None
     base_budget_hours: Optional[float] = Field(None, ge=0, le=10000)
     clear_base_budget: bool = False
+    base_site_hours: Optional[dict] = None  # {site: heures | None} : volumes de base PAR SITE (None retire le volume de ce site)
 
 
 @router.patch("/catalog/brands/{code}")
@@ -202,6 +214,20 @@ def patch_brand(code: str, body: BrandPatch, ctx: Ctx = Depends(require("referen
         b.base_budget_minutes = None
     elif body.base_budget_hours is not None:
         b.base_budget_minutes = round(body.base_budget_hours * 60)  # budget de base : les mois déjà créés ne changent pas
+    if body.base_site_hours is not None:  # volumes de base par site : préremplis dans les NOUVEAUX mois, les mois créés ne changent pas
+        known = {x.code for x in ctx.db.scalars(select(m.Site))}
+        cur = dict(b.base_site_budgets or {})
+        for site, hours in body.base_site_hours.items():
+            if site not in known:
+                raise HTTPException(422, f"Site inconnu : {site}")
+            if hours is None or hours == "":
+                cur.pop(site, None)
+            elif not isinstance(hours, (int, float)) or hours < 0 or hours > 10000:
+                raise HTTPException(422, "Volume par site invalide (0 à 10 000 h).")
+            else:
+                cur[site] = round(float(hours) * 60)
+        before["base_site_budgets"] = dict(b.base_site_budgets or {})
+        b.base_site_budgets = cur
     if body.name is not None:
         b.name = body.name.strip()
     if body.group_code is not None:

@@ -28,7 +28,9 @@ const STEPS = ["Période", "Collaborateurs", "Paramètres individuels", "Marques
 type RosterRow = { employee_id: string; code: string; name: string; state: "included" | "excluded" | "inactive" | "contract_ended"; included: boolean; selectable: boolean; reason: string | null; contract_end: string | null };
 type Roster = { employees: RosterRow[]; included: number; total: number };
 type Check = { level: "warning" | "info" | "blocking"; text: string };
-type BrandRow = { code: string; base_minutes?: number | null; name: string; group_code: string | null; archived: boolean; active: boolean; budget_minutes: number | null; strict: boolean; reference_minutes: number | null; reference_month: string;
+type SiteBudget = { site: string; name: string; budget_minutes: number | null; strict: boolean; base_minutes: number | null; reference_minutes: number | null;
+  need_mandatory_minutes: number; need_optional_minutes: number; shifts: number; checks: Check[] };
+type BrandRow = { code: string; base_minutes?: number | null; site_budgets?: SiteBudget[]; volume_minutes?: number | null; name: string; group_code: string | null; archived: boolean; active: boolean; budget_minutes: number | null; strict: boolean; reference_minutes: number | null; reference_month: string;
   need_mandatory_minutes: number; need_optional_minutes: number; shifts: number; animation_days: number; sites: { code: string; name: string }[]; schedules: string[]; checks: Check[] };
 type SiteRow = { code: string; name: string; archived: boolean; active: boolean; shifts: number; minutes: number; brands: { code: string; name: string }[] };
 type Readiness = { period: PeriodRow; days: number; sundays: number; saturdays: number; employees: { included: number; excluded: string[]; contract_ended: string[]; inactive: string[] };
@@ -236,7 +238,8 @@ function StepBrands({ pid, month, canEdit, canCatalog }: { pid: string; month: s
   }
   // total recalculé pendant la saisie (valeur en cours de frappe), avant même l'enregistrement
   const [drafts, setDrafts] = useState<Record<string, number | null>>({});
-  const total = useMemo(() => (brands.data ?? []).filter((b) => b.active).reduce((s, b) => s + ((b.code in drafts ? drafts[b.code] : b.budget_minutes) ?? 0), 0), [brands.data, drafts]);
+  // volume d'une marque sans double compte : budget de la marque entière s'il existe, sinon somme de ses volumes par site
+  const total = useMemo(() => (brands.data ?? []).filter((b) => b.active).reduce((s, b) => s + ((b.code in drafts && drafts[b.code] !== null ? drafts[b.code] : b.volume_minutes ?? b.budget_minutes) ?? 0), 0), [brands.data, drafts]);
   return (
     <div className="stack">
       <Card title={`Marques et budgets horaires — ${monthLabel(month)}`} eyebrow={`Budget total actif : ${fmtHM(total)}`} actions={canCatalog ? <Button icon="briefcase" onClick={() => setEditor(true)}>Ajouter ou modifier des sites et marques</Button> : undefined}>
@@ -266,6 +269,46 @@ function StepBrands({ pid, month, canEdit, canCatalog }: { pid: string; month: s
         {editor && <SitesEditor month={month} canEdit={canCatalog} />}
         <div className="row modal-actions"><Button variant="primary" onClick={() => { setEditor(false); brands.reload(); sites.reload(); }}>Fermer</Button></div>
       </Modal>
+    </div>
+  );
+}
+
+/** Volumes mensuels PAR SITE d'une marque (ex. Ploom : 720 h à GVA3, 480 h à GVA9) : chacun est un plafond (ou un objectif) suivi par la
+ *  génération, les contrôles et les bilans. Le budget de la marque entière, s'il est saisi, reste un plafond global en plus. */
+function SiteVolumes({ b, canEdit, onPut }: { b: BrandRow; canEdit: boolean; onPut: (body: Record<string, unknown>) => Promise<void> }) {
+  const rows = b.site_budgets ?? [];
+  return (
+    <fieldset className="sheet-section" data-testid={`site-volumes-${b.code}`} style={{ marginTop: "var(--sp-2)" }}>
+      <legend className="label">Volume par site</legend>
+      {rows.map((x) => <SiteVolume key={x.site} b={b} x={x} canEdit={canEdit} onPut={onPut} />)}
+      <span className="help">{b.budget_minutes === null ? `Volume du mois : ${fmtHM(rows.reduce((t, x) => t + (x.budget_minutes ?? 0), 0))} (somme des sites).` : `Le budget de ${b.name} (${fmtHM(b.budget_minutes)}) reste un plafond pour l'ensemble des sites.`}</span>
+    </fieldset>
+  );
+}
+
+function SiteVolume({ b, x, canEdit, onPut }: { b: BrandRow; x: SiteBudget; canEdit: boolean; onPut: (body: Record<string, unknown>) => Promise<void> }) {
+  const [h, setH] = useState(x.budget_minutes === null ? "" : String(x.budget_minutes / 60));
+  useEffect(() => setH(x.budget_minutes === null ? "" : String(x.budget_minutes / 60)), [x.budget_minutes]);
+  const commit = () => {
+    const v = h.trim();
+    if (v === "" && x.budget_minutes !== null) void onPut({ site_code: x.site, clear_budget: true });
+    else if (v !== "" && Number(v) >= 0 && Math.round(Number(v) * 60) !== x.budget_minutes) void onPut({ site_code: x.site, budget_minutes: Math.round(Number(v) * 60) });
+  };
+  return (
+    <div className="stack" style={{ gap: 2 }}>
+      <div className="row" style={{ flexWrap: "nowrap" }}>
+        <span style={{ minWidth: "5rem" }}><Badge>{x.name}</Badge></span>
+        <Input aria-label={`Volume ${b.name} à ${x.name} (heures)`} type="number" min={0} step={0.5} value={h} disabled={!canEdit} placeholder="—"
+          onChange={(e) => setH(e.target.value)} onBlur={commit} onKeyDown={(e) => { if (e.key === "Enter") commit(); }} style={{ width: "6.5rem" }} />
+        <span className="faint">h</span>
+        <Select aria-label={`Nature du volume ${b.name} à ${x.name}`} value={x.strict ? "strict" : "soft"} disabled={!canEdit || x.budget_minutes === null} onChange={(e) => onPut({ site_code: x.site, strict: e.target.value === "strict" })} style={{ width: "auto" }}>
+          <option value="strict">Plafond strict</option><option value="soft">Objectif souple</option>
+        </Select>
+      </div>
+      <span className="faint">{fmtHM(x.need_mandatory_minutes)} obligatoires{x.need_optional_minutes > 0 ? ` + ${fmtHM(x.need_optional_minutes)} optionnelles` : ""} · {x.shifts} shifts
+        {x.base_minutes !== null && x.base_minutes !== undefined && x.budget_minutes !== x.base_minutes && canEdit && <> · <button type="button" className="link-btn" onClick={() => onPut({ site_code: x.site, budget_minutes: x.base_minutes })}>Volume de base {fmtHM(x.base_minutes)}</button></>}
+        {x.reference_minutes !== null && x.budget_minutes !== x.reference_minutes && canEdit && <> · <button type="button" className="link-btn" onClick={() => onPut({ site_code: x.site, budget_minutes: x.reference_minutes })}>Reprendre {fmtHM(x.reference_minutes)}</button></>}</span>
+      {x.checks.map((c) => <span key={c.text} className={c.level === "warning" ? "error-text" : "help"}>{x.name} : {c.text}</span>)}
     </div>
   );
 }
@@ -314,6 +357,7 @@ function BrandLine({ b, canEdit, onPut, onDraft }: { b: BrandRow; canEdit: boole
           <span className="help warn-text" data-testid={`base-${b.code}`}>Aucun budget de base pour {b.name} : renseignez-le dans « Sites et marques », ou saisissez le budget de ce mois.</span>
         ) : null}
         {b.reference_minutes !== null && <span className="help">Référence {monthLabel(b.reference_month.slice(0, 7))} : {fmtHM(b.reference_minutes)}{canEdit && b.budget_minutes !== b.reference_minutes && <> · <button type="button" className="link-btn" onClick={() => onPut({ budget_minutes: b.reference_minutes })}>Reprendre</button></>}</span>}
+        {((b.site_budgets ?? []).length > 1 || (b.site_budgets ?? []).some((x) => x.budget_minutes !== null)) && <SiteVolumes b={b} canEdit={canEdit} onPut={onPut} />}
       </div></td>
       <td data-label="Besoins"><span className="num">{fmtHM(b.need_mandatory_minutes)}</span> <span className="faint">obligatoires</span>{b.need_optional_minutes > 0 && <> + <span className="num">{fmtHM(b.need_optional_minutes)}</span> <span className="faint">optionnelles</span></>}
         <div className="faint">{b.animation_days} j d&apos;animation · {b.shifts} shifts</div>

@@ -32,6 +32,7 @@ class Slot:
     stagger_group: Optional[str] = None
     priority: int = 3  # 1 (basse) … 5 (critique) : pondère la pénalité de non-couverture (missions prioritaires)
     mission: Optional[str] = None  # code de la mission client à l'origine du besoin (None = animation permanente)
+    adhoc: bool = False  # exception ponctuelle validée sur une animation (horaire du jour décidé explicitement : hors grille autorisée admis)
 
     @property
     def hours(self):
@@ -145,6 +146,21 @@ class BrandBudget:
     target_minutes: int
     requirements_defined: bool = True
     strict: bool = True  # strict : plafond dur ; sinon dépassement autorisé mais pénalisé
+    site: Optional[str] = None  # volume d'UN site de la marque (ex. Ploom : 720 h à GVA3, 480 h à GVA9) ; None = toute la marque
+
+    @property
+    def key(self) -> str:
+        return self.brand if self.site is None else f"{self.brand}@{self.site}"
+
+    @property
+    def label(self) -> str:
+        return self.brand if self.site is None else f"{self.brand} ({self.site})"
+
+    def minutes_of(self, site: str, allocations: Dict[str, int]) -> int:
+        """Minutes imputées à CE budget par un shift du site `site` (0 si hors périmètre) : un seul calcul pour moteur, évaluateur, contrôle."""
+        if self.brand not in allocations or (self.site is not None and site != self.site):
+            return 0
+        return allocations[self.brand]
 
 
 @dataclass(frozen=True)

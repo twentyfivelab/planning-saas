@@ -55,7 +55,7 @@ test("réaffectation sur une vue périmée : refusée et expliquée, rien n'est 
   await card.click();
   // un collègue réaffecte ce shift juste avant (par l'API, comme depuis un autre poste)
   const other = emps[0];
-  expect((await page.request.put(`${API}/assignments/${aid}`, { headers: H, data: { employee_id: other.id, expected_employee_id: x.employee_id } })).status()).toBe(200);
+  expect((await page.request.put(`${API}/assignments/${aid}`, { headers: H, data: { employee_id: other.id, expected_employee_id: x.employee_id, force: true, reason: "autre poste e2e" } })).status()).toBe(200);
   // ce manager, sur sa vue périmée, choisit quelqu'un d'autre
   const mine = emps[1];
   await page.getByLabel("Réaffecter à").selectOption(mine.id);

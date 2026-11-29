@@ -98,8 +98,8 @@ test("mouvement réduit : aucune animation longue", async ({ page }) => {
   await expect(page.locator(".rise").first()).toBeVisible(); // attendre la fin du chargement (squelettes)
   // Lecture ATOMIQUE dans la page : un rafraîchissement temps réel (événement « change » émis par une autre opération) peut remplacer
   // les cartes entre deux allers-retours ; un élément détaché renvoie une durée vide (NaN). Ici, aucun intervalle n'est possible.
-  const durations = await page.evaluate(() => [...document.querySelectorAll(".rise")].map((el) => getComputedStyle(el).animationDuration));
-  expect(durations.length).toBeGreaterThan(0);
+  let durations: string[] = [];
+  await expect.poll(async () => (durations = await page.evaluate(() => [...document.querySelectorAll(".rise")].map((el) => getComputedStyle(el).animationDuration))).length).toBeGreaterThan(0);
   for (const d of durations) {
     const seconds = d.split(",").map((x) => (x.trim().endsWith("ms") ? parseFloat(x) / 1000 : parseFloat(x)));
     for (const v of seconds) { expect(Number.isFinite(v), `durée lue : « ${d} »`).toBe(true); expect(v).toBeLessThan(0.01); }

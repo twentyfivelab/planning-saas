@@ -144,13 +144,17 @@ test("échange proposé, accepté par le collègue, approuvé par le responsable
   await rec.getByRole("button", { name: "Accepter" }).click();
   await expect(rec).toBeHidden();
 
+  // échanges devenus impossibles laissés par un essai précédent interrompu (pile de test) : refusés, pour ne garder que cette demande
+  const H0 = { "X-CSRF-Token": await csrf(page) };
+  for (const x of (await j(page, "/requests")) as { id: string; kind: string; status: string; stale?: boolean }[])
+    if (x.kind === "swap" && x.status === "pending" && x.stale) await page.request.post(`${API}/requests/${x.id}/decide`, { headers: H0, data: { approve: false, note: "essai e2e précédent" } });
   await page.goto("/requests"); await page.waitForLoadState("networkidle");
   const card = page.getByTestId("request").filter({ hasText: "Échange" }).filter({ hasText: u1.name });
   const resp = page.waitForResponse((r) => r.url().includes("/decide") && r.request().method() === "POST");
   await card.getByRole("button", { name: "Approuver" }).click();
   await resp;
   const confirm = card.getByRole("button", { name: "Confirmer et approuver" });
-  if (await confirm.isVisible().catch(() => false)) await confirm.click(); // mêmes alertes qu'un échange fait à l'écran
+  if (await confirm.isVisible().catch(() => false)) { { const m = card.getByLabel(/Motif de la dérogation/); if (await m.isVisible().catch(() => false)) await m.fill("Essai e2e"); } await confirm.click(); } // mêmes alertes qu'un échange fait à l'écran ; dérogation motivée
   await expect(card).toBeHidden();
   const now = new Map(((await j(page, `/periods/${pid}/schedule`)).assignments as Row[]).map((r) => [r.assignment_id, r.employee_id]));
   expect([now.get(a.assignment_id), now.get(b.assignment_id)]).toEqual([u2.employee_id, u1.employee_id]);

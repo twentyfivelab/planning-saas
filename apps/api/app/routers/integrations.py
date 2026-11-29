@@ -115,7 +115,8 @@ def _readiness(ctx: Ctx, p: m.PlanningPeriod, b: m.Brand) -> dict:
     slots = [s for s in inp.slots if b.code in s.allocations]
     sched = brand_schedules(ctx.db).get(b.code, [])
     first = p.start_date.replace(day=1)
-    bud = ctx.db.scalar(select(m.MonthlyBudget).where(m.MonthlyBudget.brand_code == b.code, m.MonthlyBudget.month == first))
+    bud = ctx.db.scalar(select(m.MonthlyBudget).where(m.MonthlyBudget.brand_code == b.code, m.MonthlyBudget.month == first,
+                                                      m.MonthlyBudget.site_code.is_(None)))  # budget de la marque entière
     missing = []
     if not sched:
         missing.append({"code": "schedules", "text": f"Aucun horaire n'est défini pour {b.name}.", "where": "catalog"})

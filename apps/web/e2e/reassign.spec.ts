@@ -15,7 +15,14 @@ async function schedule(page: Page): Promise<A[]> {
 const owner = async (page: Page) => (await schedule(page)).find((a) => a.assignment_id === target.assignment_id)!.employee_id;
 async function force(page: Page, empId: string) {
   const me = await (await page.request.get(`${API}/auth/me`)).json();
-  await page.request.put(`${API}/assignments/${target.assignment_id}`, { data: { employee_id: empId, force: true }, headers: { "X-CSRF-Token": me.csrf_token } });
+  await page.request.put(`${API}/assignments/${target.assignment_id}`, { data: { employee_id: empId, force: true, reason: "remise en l'état e2e" }, headers: { "X-CSRF-Token": me.csrf_token } });
+}
+
+/** Repos de 11 h respecté avec les shifts de la veille et du lendemain si `id` prenait le shift visé (sinon une dérogation est demandée, à juste titre). */
+function restOk(all: A[], id: string) {
+  const at = (day: string, hm: string, plus = 0) => new Date(`${day}T${hm.slice(0, 5)}:00Z`).getTime() + plus * 86400000;
+  return all.filter((x) => x.employee_id === id && x.day !== target.day).every((x) => at(x.day, x.end, x.end < x.start ? 1 : 0) + 11 * 3600000 <= at(target.day, target.start)
+    || at(target.day, target.end) + 11 * 3600000 <= at(x.day, x.start));
 }
 
 test.beforeAll(async ({ browser }) => {
@@ -29,7 +36,7 @@ test.beforeAll(async ({ browser }) => {
   const used = (id: string) => all.filter((a) => a.employee_id === id).reduce((s, a) => s + ((a as unknown as { effective_minutes: number }).effective_minutes ?? 0), 0);
   const eff = (target as unknown as { effective_minutes: number }).effective_minutes ?? 480;
   other = emps.find((e) => e.id !== target.employee_id && !(e as unknown as { deleted_at?: string | null }).deleted_at && (e as unknown as { brands: Record<string, string> }).brands["Ploom GVA3"]
-    && !all.some((a) => a.employee_id === e.id && a.day === target.day) && used(e.id) + eff <= 176 * 60)!;
+    && !all.some((a) => a.employee_id === e.id && a.day === target.day) && used(e.id) + eff <= 176 * 60 && restOk(all, e.id))!;
   await ctx.close();
 });
 test.afterEach(async ({ page }) => { if ((await owner(page)) !== target.employee_id) await force(page, target.employee_id); });
@@ -201,6 +208,6 @@ test("9. remplaçant déjà affecté ce jour-là : rien sans choix, « Déplacer
   } finally {
     await force(page, target.employee_id);
     if (!(await schedule(page)).some((a) => a.employee_id === busy!.id && a.day === target.day))
-      await page.request.post(`${API}/periods/${periodId}/manual-assign`, { headers: H, data: { employee_id: busy!.id, shift_id: held.shift_id, force: true } });
+      await page.request.post(`${API}/periods/${periodId}/manual-assign`, { headers: H, data: { employee_id: busy!.id, shift_id: held.shift_id, force: true, reason: "remise en l'état e2e" } });
   }
 });

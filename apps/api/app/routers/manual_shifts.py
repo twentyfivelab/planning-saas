@@ -153,8 +153,8 @@ def _issues(ctx: Ctx, p: m.PlanningPeriod, e: m.Employee, sh: m.Shift, current: 
         pre = copy.copy(pre)
         pre.base = [a for a in pre.base if not (a.slot_id in keys and a.employee_id == e.code)]
     inp, base = pre.inp, pre.base
-    if slot is not None:  # shift pas encore enregistré : ajouté au problème, optionnel (aucun manque de couverture créé)
-        inp = dataclasses.replace(inp, slots=[*inp.slots, slot])
+    if slot is not None:  # shift pas encore enregistré (duplication) ou nouvelle version d'un shift existant (exception ponctuelle) : remplace
+        inp = dataclasses.replace(inp, slots=[*(x for x in inp.slots if x.id != slot.id), slot])
     slot = slot if slot is not None else pre.slots.get(sh.slot_key)
     if slot is None:
         raise HTTPException(422, "Ce shift n'est pas connu du moteur : régénérez le planning.")
@@ -343,6 +343,7 @@ def manual_assign(pid: str, body: ManualIn, ctx: Ctx = Depends(require("planning
                                          "message": "Des contraintes ne sont pas respectées. Confirmez pour déroger, ou annulez."})
     if issues and not can_override:
         raise HTTPException(403, detail={"code": "forbidden", "issues": issues, "can_override": False, "message": refusal})
+    require_motive(issues, body.force, body.reason)
     from_emp = ctx.db.get(m.Employee, current.employee_id) if current else None
     before_minutes = month_minutes(ctx.db, [e.id], [(sh.day.year, sh.day.month)])
     if vacated:
@@ -381,7 +382,15 @@ def manual_assign(pid: str, body: ManualIn, ctx: Ctx = Depends(require("planning
             "regularizations": reminders}
 
 
-def _decide(ctx: Ctx, issues: list, people: tuple, force: bool, what: str) -> None:
+def require_motive(issues: list, force: bool, reason: Optional[str]) -> None:
+    """Dérogation à une règle (niveau « override ») : toujours explicite ET motivée. Le motif est inscrit dans l'historique avec l'auteur.
+    Une simple préférence (« soft ») ou la confirmation d'une conséquence se confirme sans motif."""
+    if force and any(i.get("level") == "override" for i in issues) and not (reason or "").strip():
+        raise HTTPException(422, detail={"code": "reason_required", "issues": issues, "can_override": True,
+                                         "message": "Indiquez le motif de la dérogation : il est inscrit dans l'historique avec votre nom."})
+
+
+def _decide(ctx: Ctx, issues: list, people: tuple, force: bool, what: str, reason: Optional[str] = None) -> None:
     """Même décision que pour une affectation manuelle : bloquant -> refus ; alertes sans confirmation -> 409 ; dérogation réservée."""
     refusal = override_refusal(ctx, people)
     if any(i["level"] == "move" for i in issues):
@@ -395,6 +404,7 @@ def _decide(ctx: Ctx, issues: list, people: tuple, force: bool, what: str) -> No
                                          "message": "Des contraintes ne sont pas respectées. Confirmez pour déroger, ou annulez."})
     if issues and refusal is not None:
         raise HTTPException(403, detail={"code": "forbidden", "issues": issues, "can_override": False, "message": refusal})
+    require_motive(issues, force, reason)
 
 
 def _lock_manual(ctx: Ctx, a: m.Assignment, reason: str) -> None:
@@ -444,7 +454,7 @@ def perform_swap(ctx: Ctx, p: m.PlanningPeriod, A: m.Assignment, B: m.Assignment
     issues = _issues(ctx, p, e2, sa, A, pre, moves={sb.slot_key: e1.code}, released=(sb.id,))
     issues += [i for i in _issues(ctx, p, e1, sb, B, pre, moves={sa.slot_key: e2.code}, released=(sa.id,))
                if (i["code"], i["message"]) not in {(x["code"], x["message"]) for x in issues}]
-    _decide(ctx, issues, (e1.id, e2.id), force, "Cet échange est")
+    _decide(ctx, issues, (e1.id, e2.id), force, "Cet échange est", reason)
     months = sorted({(sa.day.year, sa.day.month), (sb.day.year, sb.day.month)})
     before_minutes = month_minutes(ctx.db, [e1.id, e2.id], months)
     A.employee_id, B.employee_id = e2.id, e1.id
@@ -518,7 +528,7 @@ def bulk_transfer(pid: str, body: BulkIn, ctx: Ctx = Depends(require("planning.e
                 seen.add(key)
                 issues.append({**it, "day": sh.day.isoformat()})
     people = tuple({a.employee_id for a, _s, _t in plan} | {t.id for _a, _s, t in plan})
-    _decide(ctx, issues, people, body.force, "Cette modification groupée est")
+    _decide(ctx, issues, people, body.force, "Cette modification groupée est", body.reason)
     months = sorted({(sh.day.year, sh.day.month) for _a, sh, _t in plan})
     before_minutes = month_minutes(ctx.db, list(people), months)
     previous = {a.id: a.employee_id for a, _s, _t in plan}
@@ -576,7 +586,7 @@ def duplicate(aid: str, body: DuplicateIn, ctx: Ctx = Depends(require("planning.
         pre.base = [*pre.base, SAssign(slot.id, e.code, d, slot.start, slot.end, h.presence_minutes, h.break_minutes, h.effective_minutes, dict(slot.allocations), True)]
         pre.before = set(validate(pre.inp, pre.base))
         pre.minutes_before = {**pre.minutes_before, e.code: pre.minutes_before.get(e.code, 0) + h.effective_minutes}
-    _decide(ctx, issues, (e.id,), body.force, "Cette duplication est")
+    _decide(ctx, issues, (e.id,), body.force, "Cette duplication est", body.reason)
     months = sorted({(d.year, d.month) for d in days})
     before_minutes = month_minutes(ctx.db, [e.id], months)
     created = []

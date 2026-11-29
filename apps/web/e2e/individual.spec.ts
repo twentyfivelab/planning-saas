@@ -133,7 +133,7 @@ test("planning individuel : transfert groupé de plusieurs shifts, une seule con
   await bulk.getByRole("button", { name: "Transférer 2 shifts" }).click();
   await resp;
   const confirm = bulk.getByRole("button", { name: "Confirmer le transfert" });
-  if (await confirm.isVisible().catch(() => false)) { await expect(bulk.getByTestId("op-issues")).toBeVisible(); await confirm.click(); }
+  if (await confirm.isVisible().catch(() => false)) { await expect(bulk.getByTestId("op-issues")).toBeVisible(); { const m = bulk.getByLabel(/Motif de la dérogation/); if (await m.isVisible().catch(() => false)) await m.fill("Essai e2e"); } await confirm.click(); }
   await expect.poll(async () => {
     const now = new Map(((await j(page, `/periods/${pid}/schedule`)).assignments as Row[]).map((r) => [r.assignment_id, r.employee_id]));
     return shifts.map((r) => now.get(r.assignment_id));

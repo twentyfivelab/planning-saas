@@ -87,6 +87,7 @@ test("échange réciproque et duplication depuis le détail d'un shift : même c
   const confirmSwap = sw.getByRole("button", { name: "Confirmer l'échange" });
   if (await confirmSwap.isVisible().catch(() => false)) {
     await expect(sw.getByTestId("op-issues")).toBeVisible();
+    { const m = sw.getByLabel(/Motif de la dérogation/); if (await m.isVisible().catch(() => false)) await m.fill("Essai e2e"); } 
     await confirmSwap.click();
   }
   await expect.poll(async () => ((await j(page, `/periods/${pid}/schedule`)).assignments as Row[]).find((x) => x.assignment_id === a.assignment_id)!.employee_id).toBe(b.employee_id);
@@ -137,7 +138,7 @@ test("échange réciproque et duplication depuis le détail d'un shift : même c
   await dup.getByRole("button", { name: /^Dupliquer sur 1 jour$/ }).click();
   await dupResp;
   const confirmDup = dup.getByRole("button", { name: "Confirmer la duplication" });
-  if (await confirmDup.isVisible().catch(() => false)) await confirmDup.click();
+  if (await confirmDup.isVisible().catch(() => false)) { const m = dup.getByLabel(/Motif de la dérogation/); if (await m.isVisible().catch(() => false)) await m.fill("Essai e2e"); await confirmDup.click(); }
   let copy: Row | undefined;
   await expect.poll(async () => {
     copy = ((await j(page, `/periods/${pid}/schedule`)).assignments as Row[]).find((x) => x.employee_id === c.employee_id && x.day === free);

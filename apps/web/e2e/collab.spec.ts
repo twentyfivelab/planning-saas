@@ -50,7 +50,7 @@ test("temps réel : un second manager voit le transfert en moins de 2 s, sans re
   const cell = b.locator(`.cal-cell[aria-label="${pick.e.name}, ${label(pick.a.day)}"]`);
   await expect(cell.locator(".shift")).toHaveCount(0);
   const t0 = Date.now();
-  const r = await page.request.post(`${API}/periods/${pid}/manual-assign`, { headers: { "X-CSRF-Token": await csrf(page) }, data: { employee_id: pick.e.id, shift_id: pick.a.shift_id, force: true } });
+  const r = await page.request.post(`${API}/periods/${pid}/manual-assign`, { headers: { "X-CSRF-Token": await csrf(page) }, data: { employee_id: pick.e.id, shift_id: pick.a.shift_id, force: true, reason: "essai e2e" } });
   expect(r.status()).toBe(200);
   await expect(cell.locator(".shift")).toHaveCount(1, { timeout: 2000 });
   const elapsed = Date.now() - t0;
@@ -112,6 +112,8 @@ test("Kristina → Sahra : transfert depuis le calendrier de Sahra, deux plannin
   // le shift est verrouillé par l'attribution initiale (et le repos peut être court) : l'alerte s'affiche, le propriétaire accepte
   await expect(accept).toBeVisible();
   await expect(dlg.getByRole("alertdialog")).toContainText("Verrouillage");
+  await expect(accept).toBeDisabled(); // dérogation : motif obligatoire, inscrit dans l'historique
+  await dlg.getByLabel(/Motif de la dérogation/).fill("Absence de Kristina");
   await accept.click();
   await expect(page.getByText("Shift de Kristina transféré à Sahra.")).toBeVisible();
   // 3) Sahra : shift visible + compteurs, sans recharger

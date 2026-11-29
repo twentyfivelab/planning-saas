@@ -38,7 +38,7 @@ test("historique : remplacement et opération groupée en langage simple, filtre
   const one = await page.request.post(`${API}/periods/${pid}/manual-assign`, { headers: { "X-CSRF-Token": token }, data: { employee_id: to.id, shift_id: shifts[0].shift_id, force: true, reason: "essai e2e" } });
   expect(one.status(), await one.text()).toBe(200);
   const bulk = await page.request.post(`${API}/periods/${pid}/bulk-transfer`, { headers: { "X-CSRF-Token": token },
-    data: { operations: shifts.slice(1).map((r) => ({ assignment_id: r.assignment_id, to_employee_id: to.id })), force: true } });
+    data: { operations: shifts.slice(1).map((r) => ({ assignment_id: r.assignment_id, to_employee_id: to.id })), force: true, reason: "essai e2e" } });
   expect(bulk.status(), await bulk.text()).toBe(200);
   try {
     await page.goto("/history"); await page.waitForLoadState("networkidle");

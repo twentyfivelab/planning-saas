@@ -3,8 +3,8 @@ import uuid
 from datetime import date, datetime, time
 from typing import Any, Optional
 
-from sqlalchemy import (Boolean, CheckConstraint, Date, DateTime, Float, ForeignKey, Integer, String, Text, Time, UniqueConstraint,
-                        func)
+from sqlalchemy import (Boolean, CheckConstraint, Date, DateTime, Float, ForeignKey, Index, Integer, String, Text, Time, UniqueConstraint,
+                        func, text)
 from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
@@ -153,6 +153,8 @@ class Brand(TenantOwned, Base):
     billing_rate_cents: Mapped[Optional[int]] = mapped_column(Integer)  # tarif horaire propre à la marque (prime sur celui du client)
     # co-branding par mois (voir app/cobranding.py) : [{"from": "AAAA-MM-01", "partner": code | None, "share": %}] — symétrique entre les deux marques
     cobranding: Mapped[Any] = mapped_column(JSONB, default=list, server_default="[]")
+    # volumes de base PAR SITE (minutes par mois) : préremplis dans chaque NOUVEAU mois, comme `base_budget_minutes` pour la marque entière
+    base_site_budgets: Mapped[Any] = mapped_column(JSONB, default=dict, server_default="{}")
     __table_args__ = (UniqueConstraint("tenant_id", "code"),)
 
 
@@ -344,7 +346,9 @@ class MonthlyBudget(TenantOwned, Base):
     target_minutes: Mapped[int] = mapped_column(Integer)  # travail effectif
     requirements_defined: Mapped[bool] = mapped_column(Boolean, default=True)
     strict: Mapped[bool] = mapped_column(Boolean, default=True, server_default="true")  # strict = plafond jamais dépassé
-    __table_args__ = (UniqueConstraint("tenant_id", "brand_code", "month"),)
+    # volume d'UN site de la marque (ex. Ploom : 720 h à GVA3, 480 h à GVA9) ; NULL = toute la marque (budgets existants, marques « marque + boutique »)
+    site_code: Mapped[Optional[str]] = mapped_column(String(32))
+    __table_args__ = (Index("uq_monthly_budget_scope", "tenant_id", "brand_code", text("coalesce(site_code, '')"), "month", unique=True),)
 
 
 class PlanningPeriod(TenantOwned, Base):
@@ -498,6 +502,24 @@ class Break(TenantOwned, Base):
     assignment_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("assignments.id", ondelete="CASCADE"))
     minutes: Mapped[int] = mapped_column(Integer)
     paid: Mapped[bool] = mapped_column(Boolean, default=False)
+
+
+class RequirementException(TenantOwned, Base):
+    """Exception ponctuelle sur UNE date d'une animation (le reste de l'animation est inchangé) : annulée ce jour-là, horaires ou nombre
+    de personnes modifiés, ou journée exceptionnelle ajoutée. Rattachée au code STABLE du besoin (toutes ses versions)."""
+    __tablename__ = "requirement_exceptions"
+    requirement_code: Mapped[str] = mapped_column(String(64))
+    day: Mapped[date] = mapped_column(Date)
+    kind: Mapped[str] = mapped_column(String(8))  # cancel | change | add
+    start_time: Mapped[Optional[time]] = mapped_column(Time)
+    end_time: Mapped[Optional[time]] = mapped_column(Time)
+    break_minutes: Mapped[Optional[int]] = mapped_column(Integer)
+    headcount: Mapped[Optional[int]] = mapped_column(Integer)
+    note: Mapped[Optional[str]] = mapped_column(String(200))
+    created_by: Mapped[Optional[uuid.UUID]] = mapped_column(UUID(as_uuid=True))
+    __table_args__ = (UniqueConstraint("tenant_id", "requirement_code", "day"),
+                      CheckConstraint("kind IN ('cancel','change','add')", name="ck_req_exception_kind"),
+                      CheckConstraint("headcount IS NULL OR headcount BETWEEN 1 AND 50", name="ck_req_exception_headcount"))
 
 
 class BrandAllocation(TenantOwned, Base):

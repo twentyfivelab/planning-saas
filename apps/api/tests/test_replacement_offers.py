@@ -201,7 +201,7 @@ def test_shift_modifie_ou_remplace_pendant_l_attente(t):
     assert b is not None
     launch(o, b["shift_id"], cands2[0])
     oid2 = users[by_id[cands2[0]]].get("/me/replacement-offers").json()["items"][0]["id"]
-    assert o.patch(f"/shifts/{b['shift_id']}", json={"start_time": "10:00:00", "end_time": "17:00:00", "break_minutes": 60}).status_code == 200
+    assert o.patch(f"/shifts/{b['shift_id']}", json={"start_time": "10:00:00", "end_time": "17:00:00", "break_minutes": 60, "force": True, "reason": "essai"}).status_code == 200
     acc = users[by_id[cands2[0]]].post(f"/replacement-offers/{oid2}/accept")
     assert acc.status_code == 409 and "horaires" in acc.json()["detail"]["message"]
     assert holder(o, pid, b["shift_id"])[0][0] == b["employee_id"]

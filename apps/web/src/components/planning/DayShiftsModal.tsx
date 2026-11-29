@@ -112,6 +112,7 @@ export function AlertStep({ detail, name, shift, reason, setReason, busy, onCanc
   const blocking = blockingOf(detail.issues);
   const move = detail.code === "needs_move" ? moveOf(detail.issues) : null;
   const accept = canAccept(detail);
+  const needsMotive = (detail.issues ?? []).some((x) => x.level === "override"); // dérogation : toujours motivée (inscrite à l'historique)
   return (
     <div className="stack" role="alertdialog" aria-label="Contraintes détectées">
       <p className="help"><strong>{name}</strong> · {shift}</p>
@@ -138,12 +139,12 @@ export function AlertStep({ detail, name, shift, reason, setReason, busy, onCanc
         : blocking.length > 0 ? <p className="help">Cette règle ne peut pas être contournée. Annulez : le planning reste inchangé.</p>
         : accept ? <>
           <p className="help">Vous pouvez accepter quand même : l&apos;affectation sera enregistrée, verrouillée et signalée comme dérogation dans l&apos;historique (date, utilisateur, motif).</p>
-          <Field label="Motif de la dérogation (facultatif)">{(p) => <Input {...p} value={reason} maxLength={300} placeholder={`Pourquoi affecter ${name} malgré l'alerte ?`} onChange={(e) => setReason(e.target.value)} />}</Field>
+          {needsMotive && <Field label="Motif de la dérogation (obligatoire)">{(p) => <Input {...p} value={reason} maxLength={300} placeholder={`Pourquoi affecter ${name} malgré l'alerte ?`} onChange={(e) => setReason(e.target.value)} />}</Field>}
         </> : <p className="help">{detail.code === "forbidden" ? detail.message : detail.refusal ?? "Seul un propriétaire, un administrateur ou un manager peut approuver une dérogation."}</p>}
       <div className="row modal-actions">
         <Button onClick={onCancel} disabled={busy} autoFocus>Annuler</Button>
         {move && onMove && <Button variant="primary" icon="swap" onClick={onMove} disabled={busy} aria-busy={busy}>{busy ? "Enregistrement…" : `Déplacer ${name}`}</Button>}
-        {!move && accept && <Button variant="primary" icon="check" onClick={onAccept} disabled={busy} aria-busy={busy}>{busy ? "Enregistrement…" : "Accepter quand même"}</Button>}
+        {!move && accept && <Button variant="primary" icon="check" onClick={onAccept} disabled={busy || (needsMotive && !reason.trim())} aria-busy={busy}>{busy ? "Enregistrement…" : "Accepter quand même"}</Button>}
       </div>
     </div>
   );

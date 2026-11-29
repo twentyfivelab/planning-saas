@@ -12,6 +12,8 @@ import { SundayStrip } from "@/components/planning/SundayCounter";
 import { CompatBanner } from "@/components/planning/CompatBanner";
 import { AddShiftModal } from "@/components/planning/AddShiftModal";
 import { DayShiftsModal, RemoveDialog } from "@/components/planning/DayShiftsModal";
+import { RuleAlert } from "@/components/planning/RuleAlert";
+import { parseDetail, type AssignDetail } from "@/lib/manualShift";
 import { IntegrationTracker } from "@/components/planning/IntegrationTracker";
 import { PeriodProposals } from "@/components/planning/ReplacementProposal";
 import { OptionalNeeds } from "@/components/planning/OptionalNeeds";
@@ -109,12 +111,23 @@ export default function PlanningPage() {
     await api(`/assignments/${a.assignment_id}/${a.locked ? "unlock" : "lock"}`, { method: "POST" });
     toast.push(a.locked ? "Affectation déverrouillée." : "Affectation verrouillée : elle sera conservée lors d'une réoptimisation.", "ok"); setSel(null); refresh();
   }
-  async function editTimes(a: Assignment, f: FormData) {
+  // changement d'horaire contrôlé AVANT l'enregistrement : alertes affichées, dérogation explicite et motivée, ou annulation
+  const [timeCheck, setTimeCheck] = useState<{ a: Assignment; body: Record<string, unknown>; d: AssignDetail } | null>(null);
+  const [timeReason, setTimeReason] = useState(""); const [timeBusy, setTimeBusy] = useState(false); const [timeErr, setTimeErr] = useState("");
+  async function sendTimes(a: Assignment, body: Record<string, unknown>, force = false) {
     try {
-      const r = await api<{ conflicts: string[] }>(`/shifts/${a.shift_id}`, { method: "PATCH", json: { start_time: f.get("s"), end_time: f.get("e"), break_minutes: Number(f.get("b")),
-        expected_start: a.start, expected_end: a.end, expected_break: a.break_minutes } }); // horaires affichés : pas d'écrasement silencieux
-      toast.push(r.conflicts.length ? `Horaire modifié — ${r.conflicts.length} conflit(s) à vérifier.` : "Horaire modifié ; durées recalculées par le serveur.", r.conflicts.length ? "warn" : "ok"); setSel(null); refresh();
-    } catch (e: unknown) { toast.push(errText(e), "bad"); if (e instanceof ApiError && (e.detail as { code?: string } | undefined)?.code === "stale") { setSel(null); refresh(); } }
+      const r = await api<{ conflicts: string[] }>(`/shifts/${a.shift_id}`, { method: "PATCH", json: { ...body, force, reason: force ? timeReason.trim() || null : null } });
+      toast.push(r.conflicts.length ? `Horaire modifié — ${r.conflicts.length} conflit(s) à vérifier.` : "Horaire modifié ; durées recalculées par le serveur.", r.conflicts.length ? "warn" : "ok");
+      setTimeCheck(null); setTimeReason(""); setSel(null); refresh();
+    } catch (e: unknown) {
+      const d = parseDetail(e);
+      if (d && d.issues && d.code !== "stale") { setTimeCheck({ a, body, d }); setTimeErr(force ? errText(e) : ""); return; }
+      toast.push(errText(e), "bad"); if (e instanceof ApiError && (e.detail as { code?: string } | undefined)?.code === "stale") { setSel(null); refresh(); }
+    }
+  }
+  async function editTimes(a: Assignment, f: FormData) {
+    await sendTimes(a, { start_time: f.get("s"), end_time: f.get("e"), break_minutes: Number(f.get("b")),
+      expected_start: a.start, expected_end: a.end, expected_break: a.break_minutes }); // horaires affichés : pas d'écrasement silencieux
   }
   async function saveVersion() {
     await api(`/periods/${period!.id}/versions`, { method: "POST" }); toast.push("Version enregistrée (voir « Versions »).", "ok");
@@ -278,6 +291,11 @@ export default function PlanningPage() {
       <SwapModal a={swapping} periodId={period?.id ?? ""} all={all} onClose={() => setSwapping(null)} onDone={() => { setSwapping(null); refresh(); }} />
       <DuplicateModal a={duplicating} period={period ?? null} onClose={() => setDuplicating(null)} onDone={() => { setDuplicating(null); refresh(); }} />
       <ExplainModal assignmentId={explain} onClose={() => setExplain(null)} />
+      <Modal open={!!timeCheck} onClose={() => !timeBusy && setTimeCheck(null)} title="Changement d'horaire à confirmer"
+        description={timeCheck ? `${timeCheck.a.employee} · ${timeCheck.a.day} · ${String(timeCheck.body.start_time)}–${String(timeCheck.body.end_time)} : rien n'est enregistré sans votre choix.` : ""}>
+        {timeCheck && <RuleAlert d={timeCheck.d} reason={timeReason} setReason={setTimeReason} busy={timeBusy} error={timeErr}
+          onCancel={() => { setTimeCheck(null); setTimeReason(""); }} onConfirm={async () => { setTimeBusy(true); await sendTimes(timeCheck.a, timeCheck.body, true); setTimeBusy(false); }} />}
+      </Modal>
       <ReplacementsModal target={replace} periodId={period?.id ?? ""} canEdit={canEdit} onClose={() => setReplace(null)} onDone={() => { setReplace(null); refresh(); }} />
       <AbsenceModal open={absence} periodId={period?.id ?? ""} period={period} emps={emps.data ?? []} canOptimize={me.permissions.includes("planning.optimize")} canEdit={canEdit} onClose={() => setAbsence(false)} onChanged={refresh} />
     </>

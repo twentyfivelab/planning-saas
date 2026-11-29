@@ -31,12 +31,15 @@ export function useConfirmed() {
   return { refused, busy, err, send, reset };
 }
 
+/** Dérogation à une règle : motif obligatoire (inscrit à l'historique) ; une préférence souple se confirme sans motif. */
+export const needsMotive = (r: Refused | null) => !!r && r.issues.some((i) => i.level === "override");
+
 export function Refusal({ r, reason, setReason }: { r: Refused; reason: string; setReason: (v: string) => void }) {
   const blocked = r.code === "blocked";
   return (
     <Callout kind={blocked ? "bad" : "warn"} title={blocked ? "Opération impossible" : `${r.issues.length} alerte${r.issues.length > 1 ? "s" : ""} avant enregistrement`}>
       <ul style={{ margin: 0, paddingLeft: "1.1rem" }} data-testid="op-issues">{r.issues.map((i, n) => <li key={n}><Badge tone={i.level === "blocking" ? "bad" : i.level === "soft" ? "neutral" : "warn"}>{i.level === "blocking" ? "Non dérogeable" : i.level === "soft" ? "Préférence" : "Dérogation"}</Badge> {i.message}</li>)}</ul>
-      {!blocked && (r.can_override ? <Field label="Motif de la dérogation (facultatif)">{(p) => <Input {...p} value={reason} maxLength={300} onChange={(e) => setReason(e.target.value)} />}</Field>
+      {!blocked && (r.can_override ? <Field label={needsMotive(r) ? "Motif de la dérogation (obligatoire)" : "Motif (facultatif)"}>{(p) => <Input {...p} value={reason} maxLength={300} onChange={(e) => setReason(e.target.value)} />}</Field>
         : <p style={{ margin: "var(--sp-2) 0 0" }}>{r.refusal ?? r.message}</p>)}
       <p className="help" style={{ margin: "var(--sp-2) 0 0" }}>Rien n&apos;a été modifié.</p>
     </Callout>
@@ -77,7 +80,7 @@ export function SwapModal({ a, periodId, all, onClose, onDone }: { a: Assignment
           <div className="row modal-actions">
             <Button onClick={onClose} disabled={op.busy}>Annuler</Button>
             {op.refused?.code === "needs_confirmation" && op.refused.can_override
-              ? <Button variant="primary" onClick={() => go(true)} disabled={op.busy} aria-busy={op.busy}>Confirmer l&apos;échange</Button>
+              ? <Button variant="primary" onClick={() => go(true)} disabled={op.busy || (needsMotive(op.refused) && !reason.trim())} aria-busy={op.busy}>Confirmer l&apos;échange</Button>
               : <Button variant="primary" onClick={() => go(false)} disabled={!target || op.busy || op.refused?.code === "blocked"} aria-busy={op.busy}>Échanger</Button>}
           </div>
         </div>
@@ -117,7 +120,7 @@ export function DuplicateModal({ a, period, onClose, onDone }: { a: Assignment |
           <div className="row modal-actions">
             <Button onClick={onClose} disabled={op.busy}>Annuler</Button>
             {op.refused?.code === "needs_confirmation" && op.refused.can_override
-              ? <Button variant="primary" onClick={() => go(true)} disabled={op.busy} aria-busy={op.busy}>Confirmer la duplication</Button>
+              ? <Button variant="primary" onClick={() => go(true)} disabled={op.busy || (needsMotive(op.refused) && !reason.trim())} aria-busy={op.busy}>Confirmer la duplication</Button>
               : <Button variant="primary" onClick={() => go(false)} disabled={!days.length || op.busy || op.refused?.code === "blocked"} aria-busy={op.busy}>Dupliquer sur {days.length} jour{days.length > 1 ? "s" : ""}</Button>}
           </div>
         </div>

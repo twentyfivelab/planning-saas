@@ -89,7 +89,11 @@ test("nouvelle marque : saisie manuelle, suivi de couverture persistant, placeme
     const tm = res.request().timing(); // ms relatives à startTime : attente avant envoi (file du navigateur) puis réponse
     console.log(`[diagnostic] manual-assign : HTTP ${res.status()} en ${Date.now() - t0} ms ; envoi après ${Math.round(tm.requestStart)} ms d'attente, réponse à ${Math.round(tm.responseStart)} ms (serveur : ${res.headers()["server-timing"] ?? "—"})`);
     const accept = day.getByRole("button", { name: "Accepter quand même" });
-    if (await accept.isVisible().catch(() => false)) await accept.click();
+    if (await accept.isVisible().catch(() => false)) {
+      const motive = day.getByLabel(/Motif de la dérogation/);
+      if (await motive.isVisible().catch(() => false)) await motive.fill("Essai e2e"); // dérogation : motif obligatoire
+      await accept.click();
+    }
     await expect(tracker).toContainText(`${name} : 1 shift attribué sur 4 — 3 restent à compléter.`);
     expect(((await j(page, `/periods/${pid}/schedule`)).assignments as A[]).filter((a) => code in a.allocations)).toHaveLength(1);
     // persistant après actualisation

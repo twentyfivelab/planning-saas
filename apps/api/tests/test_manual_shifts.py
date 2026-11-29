@@ -179,7 +179,8 @@ def test_locked_shift_asks_for_authorisation_and_soft_preference_never_blocks(t)
     r = assign(t, code, a["shift_id"])
     kinds = {i["code"]: i["level"] for i in r.json()["detail"]["issues"]}
     assert kinds.get("TIME_PREF") == "soft"  # la préférence souple est signalée mais n'est jamais bloquante
-    r = assign(t, code, a["shift_id"], force=True)  # verrou : autorisation d'administration ; la préférence souple n'empêche rien
+    assert assign(t, code, a["shift_id"], force=True).json()["detail"]["code"] == "reason_required"  # dérogation : toujours motivée
+    r = assign(t, code, a["shift_id"], force=True, reason="titulaire absent")  # verrou : autorisation d'administration ; la préférence souple n'empêche rien
     assert r.status_code == 200
     assert t["o"].put(f"/employees/{e['id']}", json={**body, "time_pref": None, "time_pref_strict": False}).status_code == 200
 

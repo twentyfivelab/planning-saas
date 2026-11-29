@@ -199,11 +199,11 @@ def _needs(ctx: Ctx, p: m.PlanningPeriod):
     by_site: dict = defaultdict(lambda: {"minutes": 0, "shifts": 0, "brands": set()})
     for s in inp.slots:
         for b, mins in s.allocations.items():
-            x = by_brand[b]
-            x["mandatory_minutes" if s.mandatory else "optional_minutes"] += mins
-            x["shifts"] += 1
-            x["days"].add(s.day)
-            x["sites"].add(s.site)
+            for x in (by_brand[b], by_brand[(b, s.site)]):  # marque entière, et marque sur CE site (volumes par site)
+                x["mandatory_minutes" if s.mandatory else "optional_minutes"] += mins
+                x["shifts"] += 1
+                x["days"].add(s.day)
+                x["sites"].add(s.site)
         by_site[s.site]["minutes"] += s.effective_minutes
         by_site[s.site]["shifts"] += 1
         by_site[s.site]["brands"] |= set(s.allocations)
@@ -237,8 +237,8 @@ def period_brands(pid: str, ctx: Ctx = Depends(require("planning.read"))):
     first = p.start_date.replace(day=1)
     prev = (first - timedelta(days=1)).replace(day=1)
     toggles = {r.brand_code: r.active for r in ctx.db.scalars(select(m.PeriodBrand).where(m.PeriodBrand.period_id == p.id))}
-    budgets = {b.brand_code: b for b in ctx.db.scalars(select(m.MonthlyBudget).where(m.MonthlyBudget.month == first))}
-    ref = {b.brand_code: b for b in ctx.db.scalars(select(m.MonthlyBudget).where(m.MonthlyBudget.month == prev))}
+    budgets = {(b.brand_code, b.site_code): b for b in ctx.db.scalars(select(m.MonthlyBudget).where(m.MonthlyBudget.month == first))}
+    ref = {(b.brand_code, b.site_code): b for b in ctx.db.scalars(select(m.MonthlyBudget).where(m.MonthlyBudget.month == prev))}
     need, _ = _needs(ctx, p)
     sched = brand_schedules(ctx.db)
     sites = {s.code: s.name for s in ctx.db.scalars(select(m.Site))}
@@ -247,17 +247,32 @@ def period_brands(pid: str, ctx: Ctx = Depends(require("planning.read"))):
     for b in ctx.db.scalars(select(m.Brand).order_by(m.Brand.group_code.nulls_last(), m.Brand.name)):
         archived = bool(b.archived_from and b.archived_from <= first)
         co = cobranding.active(b, first)
-        n = need.get(b.code, {"mandatory_minutes": 0, "optional_minutes": 0, "shifts": 0, "days": set(), "sites": set()})
-        bud = budgets.get(b.code)
+        empty = {"mandatory_minutes": 0, "optional_minutes": 0, "shifts": 0, "days": set(), "sites": set()}
+        n = need.get(b.code, empty)
+        bud = budgets.get((b.code, None))
+        # volumes par site : sites où la marque a des besoins ce mois-ci, et sites ayant déjà un volume saisi
+        site_codes = sorted(n["sites"] | {s for (c, s) in budgets if c == b.code and s} | set((b.base_site_budgets or {})))
+        per_site = []
+        for sc in site_codes:
+            ns, sb = need.get((b.code, sc), empty), budgets.get((b.code, sc))
+            per_site.append({"site": sc, "name": sites.get(sc, sc), "budget_minutes": sb.target_minutes if sb else None, "strict": sb.strict if sb else True,
+                             "base_minutes": (b.base_site_budgets or {}).get(sc), "reference_minutes": ref[(b.code, sc)].target_minutes if (b.code, sc) in ref else None,
+                             "need_mandatory_minutes": ns["mandatory_minutes"], "need_optional_minutes": ns["optional_minutes"], "shifts": ns["shifts"],
+                             "checks": _budget_check(sb.target_minutes, ns, sb.strict) if sb and not archived else []})
+        site_total = sum(x["budget_minutes"] or 0 for x in per_site)
         out.append({"code": b.code, "name": b.name, "group_code": b.group_code, "archived": archived, "base_minutes": b.base_budget_minutes,
                     "active": (not archived) and toggles.get(b.code, True),
                     "budget_minutes": bud.target_minutes if bud else None, "strict": bud.strict if bud else True,
-                    "reference_minutes": ref[b.code].target_minutes if b.code in ref else None, "reference_month": prev.isoformat(),
+                    "reference_minutes": ref[(b.code, None)].target_minutes if (b.code, None) in ref else None, "reference_month": prev.isoformat(),
+                    "site_budgets": per_site,
+                    # volume du mois sans double compte : budget de la marque entière s'il existe, sinon somme des volumes par site
+                    "volume_minutes": bud.target_minutes if bud else (site_total if any(x["budget_minutes"] is not None for x in per_site) else None),
                     "need_mandatory_minutes": n["mandatory_minutes"], "need_optional_minutes": n["optional_minutes"], "shifts": n["shifts"],
                     "animation_days": len(n["days"]), "sites": [{"code": c, "name": sites.get(c, c)} for c in sorted(n["sites"])],
                     "schedules": [f"{x['start'][:5]}–{x['end'][:5]}" for x in sched.get(b.code, [])],
                     "cobranding": {"partner": co[0], "partner_name": every[co[0]].name if co[0] in every else co[0], "share": co[1]} if co else None,
-                    "checks": _budget_check(bud.target_minutes if bud else None, n, bud.strict if bud else True) if not archived else []})
+                    "checks": (_budget_check(bud.target_minutes if bud else None, n, bud.strict if bud else True)
+                               if not (bud is None and any(x["budget_minutes"] is not None for x in per_site)) else []) if not archived else []})
     return out
 
 
@@ -267,6 +282,7 @@ class PeriodBrandIn(BaseModel):
     budget_minutes: Optional[int] = Field(None, ge=0, le=60 * 10000)
     clear_budget: bool = False
     strict: Optional[bool] = None
+    site_code: Optional[str] = Field(None, max_length=32)  # volume d'UN site de la marque ; absent = marque entière
 
 
 @router.put("/periods/{pid}/brands/{code}")
@@ -286,7 +302,12 @@ def set_period_brand(pid: str, code: str, body: PeriodBrandIn, ctx: Ctx = Depend
             ctx.db.add(r)
         r.active = body.active
         detail["active"] = body.active
-    bud = ctx.db.scalar(select(m.MonthlyBudget).where(m.MonthlyBudget.brand_code == code, m.MonthlyBudget.month == first))
+    if body.site_code is not None:
+        if ctx.db.scalar(select(m.Site).where(m.Site.code == body.site_code)) is None:
+            raise HTTPException(422, "Site inconnu")
+        detail["site"] = body.site_code
+    site_cond = m.MonthlyBudget.site_code.is_(None) if body.site_code is None else m.MonthlyBudget.site_code == body.site_code
+    bud = ctx.db.scalar(select(m.MonthlyBudget).where(m.MonthlyBudget.brand_code == code, m.MonthlyBudget.month == first, site_cond))
     if body.clear_budget and bud is not None:
         detail["budget_before"] = bud.target_minutes
         ctx.db.delete(bud)
@@ -295,7 +316,7 @@ def set_period_brand(pid: str, code: str, body: PeriodBrandIn, ctx: Ctx = Depend
         if bud is None:
             if body.budget_minutes is None:
                 raise HTTPException(422, "Saisissez d'abord le budget horaire de ce mois.")
-            bud = m.MonthlyBudget(tenant_id=ctx.tenant_id, brand_code=code, month=first, target_minutes=body.budget_minutes, strict=True)
+            bud = m.MonthlyBudget(tenant_id=ctx.tenant_id, brand_code=code, site_code=body.site_code, month=first, target_minutes=body.budget_minutes, strict=True)
             ctx.db.add(bud)
         detail["budget_before"] = bud.target_minutes
         if body.budget_minutes is not None:
@@ -405,7 +426,7 @@ def readiness(pid: str, ctx: Ctx = Depends(require("planning.read"))):
                           "contract_ended": [x["name"] for x in ros if x["state"] == "contract_ended"], "inactive": [x["name"] for x in ros if x["state"] == "inactive"]},
             "brands": {"active": [b["name"] for b in active_brands], "inactive": [b["name"] for b in brands if not b["active"]]}, "cobranding": pairs,
             "sites": {"active": [s["name"] for s in sites if s["active"]], "inactive": [s["name"] for s in sites if not s["active"]]},
-            "budget_minutes": sum(b["budget_minutes"] or 0 for b in active_brands), "shifts": len(inp.slots), "mandatory_shifts": sum(1 for s in inp.slots if s.mandatory),
+            "budget_minutes": sum(b["volume_minutes"] or 0 for b in active_brands), "shifts": len(inp.slots), "mandatory_shifts": sum(1 for s in inp.slots if s.mandatory),
             "effective_minutes": sum(s.effective_minutes for s in inp.slots), "sunday_shifts": sun_total, "sundays_reserved": reserved,
             "unavailabilities": {k: v for k, v in sorted(unavail.items()) if v}, "unavailable_days": sum(unavail.values()),
             "constraints": {"max_days_exceptions": sum(1 for o in overrides if o.max_days_set), "sunday_quotas": sum(1 for e in included if e.sunday_quota is not None),

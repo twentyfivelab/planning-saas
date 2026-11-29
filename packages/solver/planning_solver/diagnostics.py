@@ -38,7 +38,7 @@ def missing_data(inp: SolverInput) -> List[Issue]:
         if not b.requirements_defined:
             out.append(Issue(
                 "BRAND_REQUIREMENTS_MISSING", "blocking",
-                f"{b.brand} : budget de {b.target_minutes / 60:g} h sans jours ni horaires définis. "
+                f"{b.label} : budget de {b.target_minutes / 60:g} h sans jours ni horaires définis. "
                 "Ces heures ne peuvent pas être planifiées définitivement (rien n'a été inventé).",
                 constraints=[f"besoins journaliers {b.brand}"],
                 suggestions=[f"Renseigner les jours et horaires de {b.brand} (besoins journaliers)."]))
@@ -368,15 +368,12 @@ def pre_generation_checks(prep) -> List[Issue]:
                          f"Capacité maximale de l'effectif : {fmt_minutes(capacity)} pour {fmt_minutes(demand)} de besoins obligatoires. "
                          f"Au moins {fmt_minutes(demand - capacity)} resteront non couvertes, quelle que soit l'optimisation.",
                          suggestions=["Ajouter des collaborateurs ou des autorisations de marque.", "Réduire les besoins du mois."]))
-    need_by_brand: Dict[str, int] = defaultdict(int)
-    for s in mandatory:
-        for b, mi in s.allocations.items():
-            need_by_brand[b] += mi
     for b in inp.budgets:
-        if b.strict and need_by_brand.get(b.brand, 0) > b.target_minutes:
-            gap = need_by_brand[b.brand] - b.target_minutes
+        need = sum(b.minutes_of(s.site, s.allocations) for s in mandatory)
+        if b.strict and need > b.target_minutes:
+            gap = need - b.target_minutes
             out.append(Issue("BUDGET_BELOW_DEMAND", "warning",
-                             f"{b.brand} : budget strict de {fmt_minutes(b.target_minutes)} pour {fmt_minutes(need_by_brand[b.brand])} de besoins obligatoires. "
+                             f"{b.label} : budget strict de {fmt_minutes(b.target_minutes)} pour {fmt_minutes(need)} de besoins obligatoires. "
                              f"{fmt_minutes(gap)} ne pourront pas être couvertes sans dépasser le budget.",
                              suggestions=["Augmenter le budget du mois, le rendre non strict, ou réduire les besoins."]))
     return out

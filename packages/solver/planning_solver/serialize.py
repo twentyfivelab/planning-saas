@@ -47,7 +47,8 @@ def _d(v):
 def _slot(d: dict) -> Slot:
     return Slot(d["id"], _d(d["day"]), d["site"], _t(d["start"]), _t(d["end"]), d["break_minutes"], dict(d["allocations"]), tag=d.get("tag", "day"),
                 template_id=d.get("template_id", ""), required_skills=tuple(d.get("required_skills") or ()), mandatory=d.get("mandatory", True),
-                day_group=d.get("day_group"), stagger_group=d.get("stagger_group"), priority=d.get("priority", 3), mission=d.get("mission"))
+                day_group=d.get("day_group"), stagger_group=d.get("stagger_group"), priority=d.get("priority", 3), mission=d.get("mission"),
+                adhoc=d.get("adhoc", False))
 
 
 def _employee(d: dict) -> Employee:
@@ -86,7 +87,7 @@ def input_from_dict(d: Dict[str, Any]) -> SolverInput:
     cfg.break_rules = [tuple(x) for x in cfg.break_rules]
     return SolverInput(
         _d(d["period_start"]), _d(d["period_end"]), [_slot(s) for s in d["slots"]], [_employee(e) for e in d["employees"]],
-        [BrandBudget(b["brand"], b["target_minutes"], b.get("requirements_defined", True), b.get("strict", True)) for b in d["budgets"]], cfg,
+        [BrandBudget(b["brand"], b["target_minutes"], b.get("requirements_defined", True), b.get("strict", True), b.get("site")) for b in d["budgets"]], cfg,
         locked=dict(d.get("locked") or {}), previous=dict(d.get("previous") or {}), leaves_provided=d.get("leaves_provided", False),
         hypotheses=list(d.get("hypotheses") or []),
         outside_shifts=[OutsideShift(o["employee_id"], _d(o["day"]), _t(o["start"]), _t(o["end"]), o.get("minutes", 0)) for o in d.get("outside_shifts") or []],

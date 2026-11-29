@@ -302,15 +302,15 @@ def solve(inp: SolverInput, cancel: Optional[threading.Event] = None, progress: 
     # Budgets : plafond dur, écart pénalisé pour les marques à shifts optionnels
     optional_brands = prep.optional_brands
     for b in inp.budgets:
-        planned = sum(y[s.id] * s.allocations[b.brand] for s in inp.slots if b.brand in s.allocations)
+        planned = sum(y[s.id] * b.minutes_of(s.site, s.allocations) for s in inp.slots if b.minutes_of(s.site, s.allocations))
         if b.strict:
-            m.Add(planned <= b.target_minutes)  # budget strict : jamais dépassé
+            m.Add(planned <= b.target_minutes)  # budget strict : jamais dépassé (marque entière, ou un site de la marque)
         else:
-            over = m.NewIntVar(0, 100000, f"over_{b.brand}")  # heures au-delà du budget (souple)
+            over = m.NewIntVar(0, 100000, f"over_{b.key}")  # heures au-delà du budget (souple)
             m.Add(60 * over >= planned - b.target_minutes)
             terms["budget_over"].append(W["budget_over"] * over)
         if b.brand in optional_brands:
-            sh = m.NewIntVar(0, b.target_minutes // 60 + 1, f"short_{b.brand}")  # heures
+            sh = m.NewIntVar(0, b.target_minutes // 60 + 1, f"short_{b.key}")  # heures
             m.Add(60 * sh >= b.target_minutes - planned)
             terms["budget"].append(sh)
 
@@ -721,14 +721,12 @@ def solve(inp: SolverInput, cancel: Optional[threading.Event] = None, progress: 
     filled = {a.slot_id for a in assigns}
     uncovered = [s.id for s in inp.slots if s.mandatory and s.id not in filled]
 
-    planned: Dict[str, int] = defaultdict(int)
-    for a in assigns:
-        for b, mi in a.allocations.items():
-            planned[b] += mi
     budgets = []
+    slot_site = {s.id: s.site for s in inp.slots}
     for b in inp.budgets:
-        budgets.append({"brand": b.brand, "target_minutes": b.target_minutes, "planned_minutes": planned[b.brand],
-                        "remaining_minutes": b.target_minutes - planned[b.brand],
+        got = sum(b.minutes_of(slot_site.get(a.slot_id, ""), a.allocations) for a in assigns)
+        budgets.append({"brand": b.brand, "site": b.site, "label": b.label, "target_minutes": b.target_minutes, "planned_minutes": got,
+                        "remaining_minutes": b.target_minutes - got,
                         "requirements_defined": b.requirements_defined})
     # un budget sans besoins définis (Lindt/Toblerone) reste « non planifié » : jamais un succès complet
     shortfall = any(bd["remaining_minutes"] > 0 for bd in budgets)

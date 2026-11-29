@@ -18,14 +18,18 @@ def init_budgets_from_base(db, tenant_id, period: m.PlanningPeriod, user_id=None
         return []
     first = period.start_date.replace(day=1)
     done = set(info.get("brands") or [])
-    existing = {b.brand_code for b in db.scalars(select(m.MonthlyBudget).where(m.MonthlyBudget.month == first))}
+    existing = {(b.brand_code, b.site_code) for b in db.scalars(select(m.MonthlyBudget).where(m.MonthlyBudget.month == first))}
     created = []
-    for b in db.scalars(select(m.Brand).where(m.Brand.base_budget_minutes.is_not(None))):
+    for b in db.scalars(select(m.Brand)):
+        if b.base_budget_minutes is None and not b.base_site_budgets:
+            continue
         if b.code in done or (b.archived_from and b.archived_from <= first):
             continue
-        if b.code not in existing:
-            db.add(m.MonthlyBudget(tenant_id=tenant_id, brand_code=b.code, month=first, target_minutes=b.base_budget_minutes, strict=True))
-            created.append({"brand": b.code, "minutes": b.base_budget_minutes})
+        # marque entière, puis volumes de base par site (ex. Ploom : 720 h GVA3, 480 h GVA9) ; un budget déjà saisi n'est jamais remplacé
+        for site, minutes in ([(None, b.base_budget_minutes)] if b.base_budget_minutes is not None else []) + sorted((b.base_site_budgets or {}).items()):
+            if (b.code, site) not in existing:
+                db.add(m.MonthlyBudget(tenant_id=tenant_id, brand_code=b.code, site_code=site, month=first, target_minutes=int(minutes), strict=True))
+                created.append({"brand": b.code, "site": site, "minutes": int(minutes)})
         done.add(b.code)  # marque traitée, même si un budget existait déjà : plus jamais modifiée par le préremplissage
     if done != set(info.get("brands") or []):
         period.budget_init = {**info, "brands": sorted(done)}

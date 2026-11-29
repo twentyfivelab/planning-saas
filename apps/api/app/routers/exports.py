@@ -126,14 +126,16 @@ def export_xlsx(pid: str, ctx: Ctx = Depends(require("export.run")), f: dict = D
     for k, (d, mins, pb, paid) in sorted(per.items()):
         ws2.append([_safe(k), len(d), mins / 60, pb / 60, paid / 60])
     ws3 = wb.create_sheet("Budgets")
-    ws3.append(["Marque", "Budget (h)", "Planifié (h)", "Restant (h)", "Besoins définis"])
+    ws3.append(["Marque", "Site", "Budget (h)", "Planifié (h)", "Restant (h)", "Besoins définis"])
     planned = defaultdict(int)
     for a in rows:
         for b, mins in a["allocations"].items():
             planned[b] += mins
-    for b in ctx.db.scalars(select(m.MonthlyBudget).order_by(m.MonthlyBudget.brand_code)):
-        ws3.append([_safe(b.brand_code), b.target_minutes / 60, planned[b.brand_code] / 60,
-                    (b.target_minutes - planned[b.brand_code]) / 60, "oui" if b.requirements_defined else "NON"])
+            planned[(b, a["site"])] += mins  # volume par site de la marque
+    for b in ctx.db.scalars(select(m.MonthlyBudget).order_by(m.MonthlyBudget.brand_code, m.MonthlyBudget.site_code)):
+        got = planned[b.brand_code] if b.site_code is None else planned[(b.brand_code, b.site_code)]
+        ws3.append([_safe(b.brand_code), _safe(b.site_code) if b.site_code else "Tous", b.target_minutes / 60, got / 60,
+                    (b.target_minutes - got) / 60, "oui" if b.requirements_defined else "NON"])
     ws4 = wb.create_sheet("Alertes")
     ws4.append(["Type", "Gravité", "Message"])
     for u in data["uncovered"]:

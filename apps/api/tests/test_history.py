@@ -80,7 +80,7 @@ def test_generation_remplacement_horaires_suppression_en_langage_simple(t):
     # changement d'horaires : ancienne et nouvelle valeur
     y = next(r for r in rows(o, pid) if not r["locked"] and r["site"] == "GARE")
     who = next(e for e in emps.values() if e["id"] == y["employee_id"])
-    assert o.patch(f"/shifts/{y['shift_id']}", json={"start_time": "09:00", "end_time": "17:00", "break_minutes": 60}).status_code == 200
+    assert o.patch(f"/shifts/{y['shift_id']}", json={"start_time": "09:00", "end_time": "17:00", "break_minutes": 60, "force": True, "reason": "essai"}).status_code == 200
     ev = hist(o, kind="hours")["items"][0]
     assert ev["title"] == "Modification d'horaires sur Beta" and ev["lines"][0] == f"{who['name']} : 09:00–18:00 → 09:00–17:00"
     # suppression

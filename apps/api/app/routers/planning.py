@@ -95,9 +95,14 @@ def schedule(pid: str, ctx: Ctx = Depends(require("planning.brand"))):
                     "break_paid": a.id in paid, "paid_minutes": s.effective_minutes + (s.break_minutes if a.id in paid else 0),
                     "employee_id": str(a.employee_id), "employee": emp[a.employee_id].name, "locked": a.locked,
                     "source": a.source, "allocations": allocs.get(a.id, {})})
+    from .animation_exceptions import exceptions_by_slot
+    exc = exceptions_by_slot(ctx.db, [s.slot_key for s in shifts.values()])  # exception ponctuelle visible sur le shift du jour
+    key = lambda k: (k.split("|", 1)[0].split("#", 1)[0], k.split("|", 1)[1] if "|" in k else "")  # noqa: E731
+    for r in out:
+        r["exception"] = exc.get(key(r["slot_key"]))
     out.sort(key=lambda r: (r["day"], r["start"], r["slot_key"]))
     uncovered = [{"shift_id": str(s.id), "slot_key": s.slot_key, "day": s.day.isoformat(), "site": s.site_code, "site_name": site_names.get(s.site_code, s.site_code),
-                  "start": s.start_time.isoformat(), "end": s.end_time.isoformat()}
+                  "start": s.start_time.isoformat(), "end": s.end_time.isoformat(), "exception": exc.get(key(s.slot_key))}
                  for s in shifts.values() if s.id not in assigned]
     if scope is not None:
         uncovered = []  # un shift non couvert n'a pas encore d'imputation : il n'est pas attribuable à une marque du périmètre
@@ -271,6 +276,8 @@ def reassign(aid: str, body: MoveIn, ctx: Ctx = Depends(require("planning.edit")
                                          "message": "Des contraintes ne sont pas respectées. Confirmez pour déroger, ou annulez."})
     if issues and refusal is not None:
         raise HTTPException(403, detail={"code": "forbidden", "issues": issues, "can_override": False, "message": refusal})
+    from .manual_shifts import require_motive
+    require_motive(issues, body.force, body.reason)
     vacated = []
     from ..history import assignment_detail, shift_context
     for oa, osh in olds:
@@ -334,6 +341,8 @@ class ShiftPatch(BaseModel):
     expected_start: Optional[time] = None
     expected_end: Optional[time] = None
     expected_break: Optional[int] = Field(None, ge=0, le=480)
+    force: bool = False  # confirmation explicite après avoir vu les alertes (dérogation : motif obligatoire)
+    reason: Optional[str] = Field(None, max_length=300)
 
 
 @router.patch("/shifts/{sid}")
@@ -345,48 +354,78 @@ def edit_shift(sid: str, body: ShiftPatch, ctx: Ctx = Depends(require("planning.
     if (sh.start_time, sh.end_time, sh.break_minutes) == (body.start_time, body.end_time, body.break_minutes):  # déjà enregistré : rien n'est refait
         return {"shift_id": str(sh.id), "already": True, "conflicts": _conflicts(ctx, sh.period_id)}
     check_times(sh, body.expected_start, body.expected_end, body.expected_break)
+    try:
+        shift_hours(sh.day, body.start_time, body.end_time, body.break_minutes)
+    except ValueError as e:
+        raise HTTPException(422, str(e))
     allowed = _allowed_schedules(ctx, sh)
-    if allowed and not any(a["start"] == body.start_time.isoformat() and a["end"] == body.end_time.isoformat() for a in allowed):
-        if ctx.user.role not in ("owner", "admin"):
-            ok = ", ".join(f"{a['start'][:5]}–{a['end'][:5]}" for a in allowed)
-            raise HTTPException(422, f"Horaire non autorisé pour {sh.site_code}. Horaires autorisés : {ok}. Seul un administrateur peut déroger.")
-        from ..approval import override_refusal
-        mine = override_refusal(ctx, [a.employee_id for a in ctx.db.scalars(select(m.Assignment).where(m.Assignment.shift_id == sh.id))])
-        if mine:
-            raise HTTPException(403, mine)  # personne n'approuve une dérogation qui la concerne
-        audit(ctx, "shift.schedule_override", "shift", sh.id, {"start": str(body.start_time), "end": str(body.end_time)})
+    off_grid = bool(allowed) and not any(a["start"] == body.start_time.isoformat() and a["end"] == body.end_time.isoformat() for a in allowed)
+    if off_grid and ctx.user.role not in ("owner", "admin"):
+        ok = ", ".join(f"{a['start'][:5]}–{a['end'][:5]}" for a in allowed)
+        raise HTTPException(422, f"Horaire non autorisé pour {sh.site_code}. Horaires autorisés : {ok}. Seul un administrateur peut déroger.")
     ass = list(ctx.db.scalars(select(m.Assignment).where(m.Assignment.shift_id == sh.id)))
     if any(a.locked for a in ass):
         raise HTTPException(409, "Affectation verrouillée : déverrouiller d'abord")
-    try:
-        h = shift_hours(sh.day, body.start_time, body.end_time, body.break_minutes)
-    except ValueError as e:
-        raise HTTPException(422, str(e))
-    old = sh.effective_minutes or 1
+    # mêmes contrôles qu'une affectation manuelle, AVANT l'enregistrement, sur le shift tel qu'il deviendrait (repos, jours consécutifs,
+    # plafonds, disponibilités…) : règle non dérogeable -> refus ; dérogation -> confirmation explicite et motivée ; rien n'est modifié sinon
+    import dataclasses
+    from .manual_shifts import Pre, _decide, _issue, _issues
+    p0 = ctx.db.get(m.PlanningPeriod, sh.period_id)
+    pre = Pre(ctx, p0)
+    base_slot = pre.slots.get(sh.slot_key)
+    issues: list = []
+    if off_grid:
+        ok = ", ".join(f"{a['start'][:5]}–{a['end'][:5]}" for a in allowed)
+        issues.append(_issue("SCHEDULE_NOT_ALLOWED", "override", f"{body.start_time:%H:%M}–{body.end_time:%H:%M} n'est pas un horaire autorisé pour {sh.site_code}.",
+                             rule="Horaires autorisés", limit=ok, reached=f"{body.start_time:%H:%M}–{body.end_time:%H:%M}",
+                             consequence="Horaire hors grille, tracé comme dérogation."))
+    if base_slot is not None:
+        new_slot = dataclasses.replace(base_slot, start=body.start_time, end=body.end_time, break_minutes=body.break_minutes, adhoc=True)
+        for a in ass:
+            e = ctx.db.get(m.Employee, a.employee_id)
+            for i in _issues(ctx, p0, e, sh, None, pre, slot=new_slot, released=(sh.id,)):
+                if not (i["code"] == "SAME_DAY" and i["move"]["shift_id"] == str(sh.id)):
+                    issues.append(i)
+    if issues:
+        _decide(ctx, issues, tuple(a.employee_id for a in ass), body.force, "Ce changement d'horaire est", body.reason)
+        if off_grid:
+            audit(ctx, "shift.schedule_override", "shift", sh.id, {"start": str(body.start_time), "end": str(body.end_time), "reason": body.reason})
     from ..history import shift_context
     before_ctx = {**shift_context(ctx.db, sh), "break_minutes": sh.break_minutes}  # valeurs AVANT la modification (historique)
     month = [(sh.day.year, sh.day.month)]
     before_minutes = month_minutes(ctx.db, [a.employee_id for a in ass], month)
-    sh.start_time, sh.end_time, sh.break_minutes = body.start_time, body.end_time, body.break_minutes
-    sh.presence_minutes, sh.effective_minutes = h.presence_minutes, h.effective_minutes
-    for a in ass:
-        a.source = "manual"
-        rows = list(ctx.db.scalars(select(m.BrandAllocation).where(m.BrandAllocation.assignment_id == a.id)))
-        parts = split_allocation(h.effective_minutes, {r.brand_code: r.minutes / old for r in rows}) if rows else {}
-        for r in rows:
-            r.minutes = parts[r.brand_code]
-        for b in ctx.db.scalars(select(m.Break).where(m.Break.assignment_id == a.id)):
-            b.minutes = body.break_minutes
-    ctx.db.flush()
+    h = set_shift_times(ctx.db, sh, body.start_time, body.end_time, body.break_minutes)
     guard_monthly_cap(ctx.db, ctx.tenant_id, before_minutes, [a.employee_id for a in ass], month)
     who = [ctx.db.get(m.Employee, a.employee_id) for a in ass]
     audit(ctx, "shift.edit", "shift", sh.id, {**before_ctx, "start": str(body.start_time), "end": str(body.end_time),
                                                "before": {"start": before_ctx["start"], "end": before_ctx["end"], "break_minutes": before_ctx["break_minutes"]},
                                                "after": {"start": body.start_time.isoformat(), "end": body.end_time.isoformat(), "break_minutes": body.break_minutes},
                                                "employees": [{"id": str(e.id), "name": e.name} for e in who if e], "employee_ids": [str(e.id) for e in who if e],
-                                               "override": bool(allowed) and not any(a_["start"] == body.start_time.isoformat() and a_["end"] == body.end_time.isoformat() for a_ in allowed)})
+                                               "override": off_grid, "forced": bool(issues), "reason": body.reason, "issues": [i["message"] for i in issues]})
     return {"id": str(sh.id), "presence_minutes": h.presence_minutes, "effective_minutes": h.effective_minutes,
             "conflicts": _conflicts(ctx, sh.period_id)}
+
+
+def set_shift_times(db, sh: m.Shift, start, end, break_minutes: int):
+    """Nouveaux horaires d'un shift enregistré : durées recalculées par le calcul unique (`shift_hours`), imputations réparties au prorata
+    (somme = travail effectif, jamais doublée), pauses enregistrées mises à jour. Sert à la modification d'horaire et aux exceptions."""
+    try:
+        h = shift_hours(sh.day, start, end, break_minutes)
+    except ValueError as e:
+        raise HTTPException(422, str(e))
+    old = sh.effective_minutes or 1
+    sh.start_time, sh.end_time, sh.break_minutes = start, end, break_minutes
+    sh.presence_minutes, sh.effective_minutes = h.presence_minutes, h.effective_minutes
+    for a in db.scalars(select(m.Assignment).where(m.Assignment.shift_id == sh.id)):
+        a.source = "manual"
+        rows = list(db.scalars(select(m.BrandAllocation).where(m.BrandAllocation.assignment_id == a.id)))
+        parts = split_allocation(h.effective_minutes, {r.brand_code: r.minutes / old for r in rows}) if rows else {}
+        for r in rows:
+            r.minutes = parts[r.brand_code]
+        for b in db.scalars(select(m.Break).where(m.Break.assignment_id == a.id)):
+            b.minutes = break_minutes
+    db.flush()
+    return h
 
 
 def _conflicts(ctx: Ctx, period_id) -> list:

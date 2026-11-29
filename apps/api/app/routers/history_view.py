@@ -37,12 +37,14 @@ KIND_OF = {
     "period.deleted": "deletion", "period.recovered": "deletion",
     "integration.chosen": "integration", "shift.placed": "integration", "need.placed": "add",
     "assignment.replacement": "replace",
+    "animation.exception": "exception", "animation.exception_removed": "exception",
     **{f"replacement.{x}": "proposal" for x in ("requested", "offered", "accepted", "refused", "expired", "cancelled", "invalidated", "exhausted", "skipped")},
 }
 KIND_LABEL = {"add": "Ajout", "remove": "Suppression", "replace": "Remplacement", "swap": "Échange", "bulk": "Modification groupée",
               "hours": "Changement d'horaires", "lock": "Verrouillage", "generation": "Génération", "restore": "Restauration",
               "publish": "Publication", "version": "Version", "deletion": "Suppression d'un planning",
-              "integration": "Intégration d'un ajout", "proposal": "Proposition de remplacement"}
+              "integration": "Intégration d'un ajout", "proposal": "Proposition de remplacement",
+              "exception": "Exception ponctuelle"}
 GROUPED = {"assignment.bulk_transfer", "assignment.duplicate", "assignment.mission_release"}  # une opération = plusieurs lignes du journal
 
 
@@ -97,6 +99,28 @@ def _render(r: m.AuditLog, d: dict) -> dict:
                  f"{_name(A.get('to')) or '—'} prend {_day(A.get('day')) or '—'}, {_hm(A.get('start'))}–{_hm(A.get('end'))}{_where(A)}",
                  f"{_name(A.get('from')) or '—'} prend {_day(B.get('day')) or '—'}, {_hm(B.get('start'))}–{_hm(B.get('end'))}{_where(B)}"]
         return {"title": title, "lines": lines, "shift_days": sorted({x for x in (A.get("day"), B.get("day")) if x})}
+    if kind == "exception":
+        ex, us = d.get("exception") or {}, d.get("usual") or {}
+        when = _day(d.get("day")) or "—"
+        title = (f"Exception retirée{_where(d)} : retour à l'animation habituelle" if a == "animation.exception_removed"
+                 else f"Exception ponctuelle{_where(d)} : {(ex.get('label') or '').lower() or '—'}")
+        lines = [f"{when} (les autres jours de l'animation ne changent pas)"]
+        if ex and ex.get("kind") != "cancel":
+            lines.append(f"Horaire du jour : {_hm(ex.get('start'))}–{_hm(ex.get('end'))}, pause {ex.get('break_minutes')} min"
+                         + (f", {ex['headcount']} personne(s)" if ex.get("headcount") else "")
+                         + f" (habituel : {_hm(us.get('start'))}–{_hm(us.get('end'))}, {us.get('headcount', 1)} personne(s))")
+        if ex.get("note"):
+            lines.append(f"Motif : {ex['note']}")
+        for x in d.get("removed") or []:
+            lines.append(f"Shift retiré : {x.get('site')} {x.get('start')}–{x.get('end')}" + (f" ({x['employee']})" if x.get("employee") else ""))
+        for x in d.get("changed") or []:
+            b, af = x.get("before") or {}, x.get("after") or {}
+            lines.append(f"{x.get('employee') or 'Shift non attribué'} : {b.get('start')}–{b.get('end')} → {af.get('start')}–{af.get('end')}")
+        for x in d.get("created") or []:
+            lines.append(f"Shift ajouté, à attribuer : {x.get('site')} {x.get('start')}–{x.get('end')}")
+        if d.get("forced"):
+            lines.append("Confirmé malgré les alertes" + (f" — motif : {d['reason']}" if d.get("reason") else ""))
+        return {"title": title, "lines": lines, "shift_days": [d["day"]] if d.get("day") else []}
     if kind == "hours":
         b, af = d.get("before") or {}, d.get("after") or {}
         names = ", ".join(e["name"] for e in d.get("employees", [])) or "Shift non attribué"

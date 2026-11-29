@@ -79,7 +79,7 @@ def run_summary(rid: str, ctx: Ctx = Depends(require("planning.read"))):
         if b.get("target_minutes") is None:
             continue
         over = (b.get("planned_minutes") or 0) > b["target_minutes"]
-        brands.append({"brand": b.get("brand"), "target_minutes": b["target_minutes"], "planned_minutes": b.get("planned_minutes") or 0,
+        brands.append({"brand": b.get("label") or b.get("brand"), "site": b.get("site"), "target_minutes": b["target_minutes"], "planned_minutes": b.get("planned_minutes") or 0,
                        "strict": bool(b.get("strict", True)), "state": "warn" if over else "ok"})
     vol = save.get("volume")
     if vol and vol.get("note"):

@@ -90,8 +90,10 @@ def test_absence_partielle_demandee_puis_refusee_ou_appliquee(t):
 def test_echange_accord_du_collegue_puis_approbation_controlee(t):
     ana, ben, mgr, o, pid, emps = t["ana"], t["ben"], t["mgr"], t["o"], t["pid"], t["emps"]
     a = rows(o, pid)
-    da = next(x for x in a if x["employee_id"] == emps["ana"]["id"])
-    db_ = next(x for x in a if x["employee_id"] == emps["ben"]["id"] and x["day"] != da["day"])
+    days = lambda code: {x["day"] for x in a if x["employee_id"] == emps[code]["id"]}  # noqa: E731
+    # échange réalisable : chacun libre le jour de l'autre (jamais deux shifts le même jour, même avec l'accord des deux)
+    da = next(x for x in a if x["employee_id"] == emps["ana"]["id"] and x["day"] not in days("ben"))
+    db_ = next(x for x in a if x["employee_id"] == emps["ben"]["id"] and x["day"] not in days("ana"))
     assert ana.post("/me/requests", json={"kind": "swap", "my_day": "2026-12-05", "colleague_id": emps["ben"]["id"], "colleague_day": db_["day"]}).status_code == 422
     r = ana.post("/me/requests", json={"kind": "swap", "my_day": da["day"], "colleague_id": emps["ben"]["id"], "colleague_day": db_["day"]})
     assert r.status_code == 201 and r.json()["status"] == "awaiting_colleague"

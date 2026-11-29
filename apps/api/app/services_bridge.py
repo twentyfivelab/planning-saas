@@ -99,26 +99,39 @@ def build_input(db: Session, period: m.PlanningPeriod, cfg_overrides: Optional[d
             if (r.valid_from is None or r.valid_from <= end) and (r.valid_to is None or r.valid_to >= start)  # version de besoin en vigueur
             and r.site_code not in off_sites and not any(b in off_brands for b in alloc_of[r.id])
             and (r.mission_id is None or (r.mission_id in missions and missions[r.mission_id].status in PLANNED_MISSION_STATUSES))]  # mission en brouillon ou annulée : rien à planifier
+    # exceptions ponctuelles (une date d'une animation) : annulée, horaires ou nombre de personnes modifiés, journée ajoutée
+    exc = {(x.requirement_code, x.day): x for x in db.scalars(select(m.RequirementException).where(
+        m.RequirementException.day >= start, m.RequirementException.day <= end))}
     while d <= end:
         for r in reqs:
             if (r.valid_from and d < r.valid_from) or (r.valid_to and d > r.valid_to):
                 continue
-            days_ok = (d.isoformat() in (r.dates or [])) if r.dates else (d.weekday() in (r.weekdays or []))
-            if not days_ok:
+            x = exc.get((r.code, d))
+            if x is not None and x.kind == "cancel":
                 continue
-            # jours de fonctionnement des marques : contrainte dure (une mission client fixe ses propres jours)
-            if r.mission_id is None and any(brands.get(b) and brands[b].active_weekdays and d.weekday() not in brands[b].active_weekdays
-                                            for b in alloc_of[r.id]):
+            days_ok = (d.isoformat() in (r.dates or [])) if r.dates else (d.weekday() in (r.weekdays or []))
+            if not days_ok and not (x is not None and x.kind == "add"):
+                continue
+            # jours de fonctionnement des marques : contrainte dure (une mission client fixe ses propres jours ; une journée ajoutée
+            # explicitement par une exception aussi)
+            if r.mission_id is None and not (x is not None and x.kind == "add") and any(
+                    brands.get(b) and brands[b].active_weekdays and d.weekday() not in brands[b].active_weekdays for b in alloc_of[r.id]):
                 continue
             t = templates[r.template_id]
-            h = shift_hours(d, t.start_time, t.end_time, t.break_minutes)
-            for k in range(max(1, r.headcount or 1)):  # une personne par shift : « N personnes » = N shifts identiques
+            st, en, brk = t.start_time, t.end_time, t.break_minutes
+            if x is not None:
+                st, en = x.start_time or st, x.end_time or en
+                brk = x.break_minutes if x.break_minutes is not None else brk
+            n = (x.headcount if x is not None and x.headcount else None) or r.headcount or 1
+            h = shift_hours(d, st, en, brk)
+            for k in range(max(1, n)):  # une personne par shift : « N personnes » = N shifts identiques
                 slots.append(Slot(
-                    f"{r.code}{'' if k == 0 else f'#{k + 1}'}|{d.isoformat()}", d, r.site_code, t.start_time, t.end_time, t.break_minutes,
+                    f"{r.code}{'' if k == 0 else f'#{k + 1}'}|{d.isoformat()}", d, r.site_code, st, en, brk,
                     split_allocation(h.effective_minutes, alloc_of[r.id]),
                     tag=t.tag, template_id=t.code, required_skills=tuple(r.required_skills or ()),
                     mandatory=r.mandatory, day_group=f"{r.flex_group}|{d.isoformat()}" if r.flex_group else None,
-                    stagger_group=r.stagger_group, priority=r.priority or 3, mission=missions[r.mission_id].code if r.mission_id else None))
+                    stagger_group=r.stagger_group, priority=r.priority or 3, mission=missions[r.mission_id].code if r.mission_id else None,
+                    adhoc=x is not None and (st, en) != (t.start_time, t.end_time)))
         d += timedelta(days=1)
 
     slots += manual_slots(db, period)
@@ -301,7 +314,7 @@ def build_input(db: Session, period: m.PlanningPeriod, cfg_overrides: Optional[d
     if cfg_overrides.get("strategy") in STRATEGIES:  # simulation : mêmes règles, importance relative des critères modifiée
         cfg.weights = apply_strategy(cfg.weights, cfg_overrides["strategy"])
 
-    budgets = [BrandBudget(b.brand_code, b.target_minutes, b.requirements_defined, strict=b.strict)
+    budgets = [BrandBudget(b.brand_code, b.target_minutes, b.requirements_defined, strict=b.strict, site=b.site_code)
                for b in db.scalars(select(m.MonthlyBudget).where(
                    m.MonthlyBudget.month == start.replace(day=1)))]
     used = {r.template_id for r in reqs}

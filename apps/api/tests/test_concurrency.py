@@ -85,11 +85,11 @@ def test_horaires_echange_retrait_et_transfert_groupe_proteges(t):
     r0 = [r for r in rows(a, pid) if not r["locked"]]
     x = r0[0]
     seen = {"expected_start": x["start"], "expected_end": x["end"], "expected_break": x["break_minutes"]}
-    ok = a.patch(f"/shifts/{x['shift_id']}", json={"start_time": "09:00:00", "end_time": "16:00:00", "break_minutes": 60, **seen})
+    ok = a.patch(f"/shifts/{x['shift_id']}", json={"start_time": "09:00:00", "end_time": "16:00:00", "break_minutes": 60, **seen, "force": True, "reason": "essai"})
     assert ok.status_code == 200, ok.text
-    st = b.patch(f"/shifts/{x['shift_id']}", json={"start_time": "10:00:00", "end_time": "17:00:00", "break_minutes": 60, **seen})
+    st = b.patch(f"/shifts/{x['shift_id']}", json={"start_time": "10:00:00", "end_time": "17:00:00", "break_minutes": 60, **seen, "force": True, "reason": "essai"})
     assert st.status_code == 409 and st.json()["detail"]["code"] == "stale"
-    assert a.patch(f"/shifts/{x['shift_id']}", json={"start_time": "09:00:00", "end_time": "16:00:00", "break_minutes": 60, **seen}).json().get("already") is True
+    assert a.patch(f"/shifts/{x['shift_id']}", json={"start_time": "09:00:00", "end_time": "16:00:00", "break_minutes": 60, **seen, "force": True, "reason": "essai"}).json().get("already") is True
     # échange : un titulaire a changé entre-temps -> refus, rien n'est échangé
     p, q = next((p, q) for p in r0[1:] for q in r0[1:] if p["day"] != q["day"] and p["employee_id"] != q["employee_id"])
     e1 = free_for(a, pid, p, exclude=(q["employee_id"],))

@@ -234,6 +234,7 @@ class RequirementIn(S):
 
 class BudgetIn(S):
     brand_code: str = Field(max_length=64)
+    site_code: Optional[str] = Field(None, max_length=32)  # volume d'un site de la marque ; absent = marque entière
     month: date
     target_minutes: int = Field(ge=0)
     requirements_defined: bool = True

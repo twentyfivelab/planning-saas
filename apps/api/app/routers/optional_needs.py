@@ -27,7 +27,7 @@ def optional_needs(pid: str, ctx: Ctx = Depends(require("planning.read"))):
     taken = set(ctx.db.scalars(select(m.Assignment.shift_id).where(m.Assignment.period_id == p.id)))
     site_names = {x.code: x.name for x in ctx.db.scalars(select(m.Site))}
     brand_names = {b.code: b.name for b in ctx.db.scalars(select(m.Brand))}
-    budgets = {b.brand: b for b in inp.budgets}
+    budgets = {b.brand: b for b in inp.budgets if b.site is None}  # budget de la marque entière (les volumes par site sont suivis au bilan)
     planned = defaultdict(int)
     items, by_brand = [], defaultdict(lambda: {"shifts": 0, "minutes": 0})
     for s in inp.slots:

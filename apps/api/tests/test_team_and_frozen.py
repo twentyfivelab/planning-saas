@@ -272,7 +272,7 @@ def test_reduire_un_depassement_reste_possible(t):
     r = o.put(f"/assignments/{a['assignment_id']}", json={"employee_id": b["employee_id"]})
     d = r.json()["detail"]  # aggraverait le dépassement de B : refusé AVANT l'enregistrement, cause précise
     assert r.status_code == 409 and d["code"] == "blocked" and any(i["code"] == "MONTHLY_CAP" for i in d["issues"])
-    r = o.patch(f"/shifts/{a['shift_id']}", json={"start_time": "09:00:00", "end_time": "13:00:00", "break_minutes": 0})
+    r = o.patch(f"/shifts/{a['shift_id']}", json={"start_time": "09:00:00", "end_time": "13:00:00", "break_minutes": 0, "force": True, "reason": "essai"})
     assert r.status_code == 200, r.text  # réduit les heures de A : permis
     assert o.put("/settings/monthly-cap", json={"hours": 176}).status_code == 200
 
