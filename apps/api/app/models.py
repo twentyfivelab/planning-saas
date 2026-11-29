@@ -151,6 +151,8 @@ class Brand(TenantOwned, Base):
     base_budget_minutes: Mapped[Optional[int]] = mapped_column(Integer)
     client_id: Mapped[Optional[uuid.UUID]] = mapped_column(ForeignKey("clients.id", ondelete="SET NULL"))
     billing_rate_cents: Mapped[Optional[int]] = mapped_column(Integer)  # tarif horaire propre à la marque (prime sur celui du client)
+    # co-branding par mois (voir app/cobranding.py) : [{"from": "AAAA-MM-01", "partner": code | None, "share": %}] — symétrique entre les deux marques
+    cobranding: Mapped[Any] = mapped_column(JSONB, default=list, server_default="[]")
     __table_args__ = (UniqueConstraint("tenant_id", "code"),)
 
 
@@ -172,7 +174,7 @@ class Employee(TenantOwned, Base):
     # --- fiche collaborateur : limites et préférences transmises au moteur ---
     max_days_count: Mapped[Optional[int]] = mapped_column(Integer)  # NULL = pas de préférence
     max_days_period: Mapped[Optional[str]] = mapped_column(String(8))  # week | month
-    time_pref: Mapped[Optional[str]] = mapped_column(String(8))  # matin | middle | soir
+    time_pref: Mapped[Optional[str]] = mapped_column(String(12))  # matin | middle | apres_midi | soir
     time_pref_strict: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
     sunday_quota: Mapped[Optional[int]] = mapped_column(Integer)  # NULL = pas de préférence
     sunday_mode: Mapped[str] = mapped_column(String(8), default="max", server_default="max")  # max | exact
@@ -191,6 +193,8 @@ class Employee(TenantOwned, Base):
     # jours travaillés par mois civil : NULL = pas de préférence (le plafond mensuel d'heures reste appliqué)
     min_days_month: Mapped[Optional[int]] = mapped_column(Integer)
     max_days_month: Mapped[Optional[int]] = mapped_column(Integer)
+    # minimum de jours par semaine (semaines complètes du mois, dans la limite des jours où il peut travailler) ; NULL = pas de préférence
+    min_days_week: Mapped[Optional[int]] = mapped_column(Integer)
     # suppression : retiré des prochaines planifications, affectations et historique conservés
     deleted_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
     removed_on: Mapped[Optional[date]] = mapped_column(Date)  # plus aucun shift à partir de cette date
@@ -198,7 +202,8 @@ class Employee(TenantOwned, Base):
     __table_args__ = (UniqueConstraint("tenant_id", "code"),
                       CheckConstraint("min_days_month IS NULL OR (min_days_month BETWEEN 1 AND 31)", name="ck_emp_min_days_month"),
                       CheckConstraint("max_days_month IS NULL OR (max_days_month BETWEEN 1 AND 31)", name="ck_emp_max_days_month"),
-                      CheckConstraint("min_days_month IS NULL OR max_days_month IS NULL OR min_days_month <= max_days_month", name="ck_emp_days_order"))
+                      CheckConstraint("min_days_month IS NULL OR max_days_month IS NULL OR min_days_month <= max_days_month", name="ck_emp_days_order"),
+                      CheckConstraint("min_days_week IS NULL OR (min_days_week BETWEEN 1 AND 7)", name="ck_emp_min_days_week"))
 
 
 class EmployeeSkill(TenantOwned, Base):

@@ -97,7 +97,7 @@ def test_engine_receives_and_respects_the_fiche_parameters(t):
     put(t, "sahra", max_days_count=20, max_days_period="month")
     put(t, "mila", sunday_quota=2, sunday_mode="exact")
     put(t, "abdu", sunday_quota=3, sunday_mode="exact")
-    put(t, "kristina", time_pref="soir", time_pref_strict=True)
+    put(t, "kristina", time_pref="apres_midi", time_pref_strict=True)  # shifts commençant entre 12 h et 13 h 59
     p = t["planner"]
     r = p.post(f"/periods/{t['pid']}/runs", json={"time_limit_s": 30}, headers={"Idempotency-Key": f"k-{uuid.uuid4()}"})
     assert r.status_code == 202, r.text
@@ -114,7 +114,7 @@ def test_engine_receives_and_respects_the_fiche_parameters(t):
     sundays = lambda n: len([a for a in by.get(n, []) if date.fromisoformat(a["day"]).weekday() == 6])  # noqa: E731
     assert sundays("Mila") <= 2 and sundays("Abdu") <= 3
     kr = by.get("Kristina", [])
-    assert kr and all(a["start"][:2] in ("12",) or a["start"].startswith("12:") for a in kr if a["site"] in ("GVA3", "GVA9", "Pilar"))  # soir : 12 h et plus
+    assert kr and all(a["start"][:2] in ("12",) or a["start"].startswith("12:") for a in kr if a["site"] in ("GVA3", "GVA9", "Pilar"))  # après-midi : début de 12 h à 13 h 59
     assert p.get(f"/periods/{t['pid']}/conflicts").json()["hard_violations"] == []
     c = counter(t)
     assert c["total"] == 35 and c["planned"] + c["unplanned"] == 35
@@ -129,9 +129,11 @@ def test_manual_change_violating_a_strict_rule_is_flagged_immediately(t):
     sun = next(a for a in sched["assignments"] if date.fromisoformat(a["day"]).weekday() == 6 and a["site"] == "GVA3")
     put(t, "yasmine", sunday_quota=0)  # 0 dimanche : contrainte dure
     moved = p.put(f"/assignments/{sun['assignment_id']}", json={"employee_id": t["emps"]["yasmine"]["id"]})
-    assert moved.status_code == 200 and any(v.startswith("SUNDAY_QUOTA: Yasmine") for v in moved.json()["conflicts"])
-    back = p.put(f"/assignments/{sun['assignment_id']}", json={"employee_id": sun["employee_id"]})
-    assert back.json()["conflicts"] == []
+    # règle stricte enfreinte : détectée AVANT l'enregistrement, cause précise, rien n'est modifié sans choix explicite
+    assert moved.status_code == 409 and moved.json()["detail"]["code"] in ("blocked", "needs_confirmation")
+    assert any(i["code"] == "SUNDAY_QUOTA" for i in moved.json()["detail"]["issues"])
+    after = p.get(f"/periods/{t['pid']}/schedule").json()["assignments"]
+    assert next(a for a in after if a["assignment_id"] == sun["assignment_id"])["employee_id"] == sun["employee_id"]
     reset(t, "yasmine")
 
 

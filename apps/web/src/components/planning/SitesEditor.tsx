@@ -9,12 +9,13 @@ import { brandColor } from "@/lib/brand";
 import { invalidate } from "@/lib/invalidate";
 import { monthLabel } from "@/lib/months";
 import { IntegrationModal, type Added } from "@/components/planning/IntegrationModal";
+import { endFor, fmtDuration, shiftMinutes } from "@/lib/hours";
 
-type Animation = { id: string; code: string; brands: { code: string; name: string }[]; start: string; end: string; break_minutes: number; weekdays: number[]; headcount: number; mandatory: boolean; valid_from: string | null; valid_to: string | null; shared_schedule: boolean; hypothesis: boolean };
+type Animation = { id: string; code: string; brands: { code: string; name: string }[]; cobranded?: boolean; start: string; end: string; break_minutes: number; weekdays: number[]; headcount: number; mandatory: boolean; valid_from: string | null; valid_to: string | null; shared_schedule: boolean; hypothesis: boolean };
 type SiteRow = { code: string; name: string; archived: boolean; archived_from: string | null; animations: Animation[] };
-type BrandRow = { code: string; name: string; group_code: string | null; archived: boolean; archived_from: string | null; authorized_employees: number; base_budget_minutes?: number | null };
+type Cobranding = { partner: string | null; partner_name: string | null; share: number; since: string | null; authorized_both: number | null; history: { from: string; partner: string | null; share: number }[] };
+type BrandRow = { code: string; name: string; group_code: string | null; archived: boolean; archived_from: string | null; authorized_employees: number; base_budget_minutes?: number | null; cobranding?: Cobranding };
 type Catalog = { month: string | null; sites: SiteRow[]; brands: BrandRow[] };
-type Emp = { id: string; name: string; active: boolean; brands: Record<string, string> };
 const DOW = ["Lun", "Mar", "Mer", "Jeu", "Ven", "Sam", "Dim"];
 
 const err = (e: unknown) => (e instanceof Error ? e.message : "Opération impossible");
@@ -28,6 +29,7 @@ export function SitesEditor({ month, canEdit }: { month: string; canEdit: boolea
   const cat = useApi<Catalog>(`/catalog?month=${month}`);
   const [siteName, setSiteName] = useState(""); const [brandName, setBrandName] = useState(""); const [brandGroup, setBrandGroup] = useState("");
   const [auth, setAuth] = useState<BrandRow | null>(null);
+  const [co, setCo] = useState<BrandRow | null>(null);
   const [added, setAdded] = useState<Added | null>(null); // nouvelle marque : proposer son intégration aux plannings existants
   const groups = [...new Set((cat.data?.brands ?? []).map((b) => b.group_code).filter(Boolean))] as string[];
   const done = (msg: string) => { toast.push(msg, "ok"); cat.reload(); invalidate(); };
@@ -58,16 +60,18 @@ export function SitesEditor({ month, canEdit }: { month: string; canEdit: boolea
           {cat.data.sites.map((s) => <SiteCard key={s.code} site={s} month={month} brands={cat.data!.brands} canEdit={canEdit} run={run} />)}
           <Card title="Marques et collaborateurs autorisés">
             <div className="table-wrap"><table className="table table-cards">
-              <thead><tr><th>Marque</th><th>Groupe</th><th>Budget de base (h / mois)</th><th>Collaborateurs autorisés</th><th>Statut</th><th><span className="sr-only">Actions</span></th></tr></thead>
+              <thead><tr><th>Marque</th><th>Groupe</th><th>Budget de base (h / mois)</th><th>Collaborateurs autorisés</th><th>Co-branding</th><th>Statut</th><th><span className="sr-only">Actions</span></th></tr></thead>
               <tbody>{cat.data.brands.map((b) => (
                 <tr key={b.code}>
                   <td className="cell-main"><span className="row" style={{ flexWrap: "nowrap" }}><i className="dot" style={{ ["--c" as string]: brandColor(b.code) }} /><strong>{b.name}</strong></span></td>
                   <td data-label="Groupe">{b.group_code ?? "—"}</td>
                   <td data-label="Budget de base"><BaseBudget b={b} canEdit={canEdit && !b.archived} run={run} /></td>
                   <td data-label="Autorisés" className="num">{b.authorized_employees}</td>
+                  <td data-label="Co-branding">{b.cobranding?.partner ? <Badge tone="info">avec {b.cobranding.partner_name} · {b.cobranding.share} %</Badge> : <span className="faint">—</span>}</td>
                   <td data-label="Statut">{b.archived ? <Badge>Archivée depuis {monthLabel(b.archived_from!.slice(0, 7))}</Badge> : <Badge tone="ok">Active</Badge>}</td>
                   <td>{canEdit && <div className="row" style={{ flexWrap: "nowrap" }}>
-                    <Button size="sm" onClick={() => setAuth(b)}>Autoriser des collaborateurs</Button>
+                    <Button size="sm" onClick={() => setAuth(b)}>Collaborateurs et priorités</Button>
+                    {!b.archived && <Button size="sm" onClick={() => setCo(b)}>Co-branding</Button>}
                     {b.archived ? <Button size="sm" onClick={() => run(() => api(`/catalog/brands/${encodeURIComponent(b.code)}`, { method: "PATCH", json: { archived_from: "" } }), `${b.name} réactivée.`)}>Réactiver</Button>
                       : <Button size="sm" onClick={() => run(() => api(`/catalog/brands/${encodeURIComponent(b.code)}`, { method: "PATCH", json: { archived_from: month } }), `${b.name} archivée à partir de ${monthLabel(month)}.`)}>Archiver</Button>}
                   </div>}</td>
@@ -77,7 +81,8 @@ export function SitesEditor({ month, canEdit }: { month: string; canEdit: boolea
         </>
       )}
       <IntegrationModal added={added} onClose={() => setAdded(null)} />
-      <AuthorizeModal brand={auth} onClose={() => setAuth(null)} onDone={(n) => { setAuth(null); done(`${n} collaborateur(s) autorisé(s).`); }} />
+      <CobrandingModal brand={co} brands={cat.data?.brands ?? []} month={month} onClose={() => setCo(null)} onDone={(msg) => { setCo(null); done(msg); }} />
+      <AuthorizeModal brand={auth} onClose={() => { setAuth(null); cat.reload(); }} onDone={(n) => done(`${n} collaborateur(s) autorisé(s).`)} />
     </div>
   );
 }
@@ -123,8 +128,10 @@ function Weekdays({ value, onChange, disabled, label }: { value: number[]; onCha
 }
 
 function AnimationRow({ a, month, canEdit, run }: { a: Animation; month: string; canEdit: boolean; run: (f: () => Promise<unknown>, msg: string) => Promise<void> }) {
-  const [v, setV] = useState({ start: a.start, end: a.end, weekdays: a.weekdays, headcount: a.headcount, mandatory: a.mandatory });
-  const dirty = JSON.stringify(v) !== JSON.stringify({ start: a.start, end: a.end, weekdays: a.weekdays, headcount: a.headcount, mandatory: a.mandatory });
+  const init = { start: a.start, end: a.end, break_minutes: a.break_minutes, weekdays: a.weekdays, headcount: a.headcount, mandatory: a.mandatory };
+  const [v, setV] = useState(init);
+  const dirty = JSON.stringify(v) !== JSON.stringify(init);
+  const h = shiftMinutes(v.start, v.end, v.break_minutes);
   const brand = a.brands.map((b) => b.name).join(" + ");
   return (
     <tr>
@@ -132,20 +139,37 @@ function AnimationRow({ a, month, canEdit, run }: { a: Animation; month: string;
         {a.hypothesis && <Badge tone="warn">Horaire supposé</Badge>}{a.valid_from && <span className="faint"> depuis {monthLabel(a.valid_from.slice(0, 7))}</span>}</td>
       <td data-label="Horaire"><div className="row" style={{ flexWrap: "nowrap" }}>
         <Input aria-label={`Début ${brand}`} type="time" value={v.start} disabled={!canEdit} onChange={(e) => setV({ ...v, start: e.target.value })} style={{ width: "7rem" }} />–
-        <Input aria-label={`Fin ${brand}`} type="time" value={v.end} disabled={!canEdit} onChange={(e) => setV({ ...v, end: e.target.value })} style={{ width: "7rem" }} /></div></td>
+        <Input aria-label={`Fin ${brand}`} type="time" value={v.end} disabled={!canEdit} onChange={(e) => setV({ ...v, end: e.target.value })} style={{ width: "7rem" }} /></div>
+        <div className="row" style={{ flexWrap: "nowrap", marginTop: "var(--sp-1)" }}><span className="faint">Pause</span>
+          <Input aria-label={`Pause ${brand} ${a.start}`} type="number" min={0} max={240} step={5} value={v.break_minutes} disabled={!canEdit} onChange={(e) => setV({ ...v, break_minutes: Math.max(0, Number(e.target.value) || 0) })} style={{ width: "5rem" }} />
+          <span className="faint">min</span></div>
+        <span className="help" data-testid="counted-hours">{fmtDuration(h.counted)} comptées (présence {fmtDuration(h.presence)}, pause {v.break_minutes} min)</span></td>
       <td data-label="Jours"><Weekdays label={`Jours ${brand} ${a.start}`} value={v.weekdays} disabled={!canEdit} onChange={(w) => setV({ ...v, weekdays: w })} /></td>
       <td data-label="Personnes"><Input aria-label={`Personnes ${brand} ${a.start}`} type="number" min={1} max={50} value={v.headcount} disabled={!canEdit} onChange={(e) => setV({ ...v, headcount: Math.max(1, Number(e.target.value) || 1) })} style={{ width: "5rem" }} /></td>
       <td data-label="Obligatoire"><input type="checkbox" aria-label={`Obligatoire ${brand} ${a.start}`} checked={v.mandatory} disabled={!canEdit} onChange={(e) => setV({ ...v, mandatory: e.target.checked })} /></td>
       <td>{canEdit && <div className="row" style={{ flexWrap: "nowrap" }}>
-        <Button size="sm" variant="primary" disabled={!dirty || !v.weekdays.length} onClick={() => run(() => api(`/catalog/animations/${a.id}`, { method: "PATCH", json: { from_month: month, start: v.start, end: v.end, weekdays: v.weekdays, headcount: v.headcount, mandatory: v.mandatory } }), `${brand} : modification enregistrée à partir de ${monthLabel(month)}.`)}>Enregistrer</Button>
+        <Button size="sm" variant="primary" disabled={!dirty || !v.weekdays.length} onClick={() => run(() => api(`/catalog/animations/${a.id}`, { method: "PATCH", json: { from_month: month, start: v.start, end: v.end, break_minutes: v.break_minutes, weekdays: v.weekdays, headcount: v.headcount, mandatory: v.mandatory } }), `${brand} : modification enregistrée à partir de ${monthLabel(month)}.`)}>Enregistrer</Button>
         <Button size="sm" onClick={() => run(() => api(`/catalog/animations/${a.id}?from_month=${month}`, { method: "DELETE" }), `${brand} ${a.start}–${a.end} arrêté à partir de ${monthLabel(month)}.`)}>Arrêter</Button>
       </div>}</td>
     </tr>
   );
 }
 
+/** Durée de la journée : 8 h par défaut, adaptable à 7 ou 6 h ; la fin est calculée d'après le début et la pause (non rémunérée).
+ *  Présence, pause et heures comptées sont affichées : ce sont les heures retenues partout (planning, compteurs, plafonds, budgets). */
+function DayLength({ start, end, brk, onEnd }: { start: string; end: string; brk: number; onEnd: (end: string) => void }) {
+  const h = shiftMinutes(start, end, brk);
+  return (
+    <div className="row" role="group" aria-label="Durée de la journée" data-testid="day-length">
+      <span className="label" style={{ margin: 0 }}>Journée de</span>
+      {[8, 7, 6].map((n) => <Button key={n} size="sm" variant={h.counted === n * 60 ? "primary" : "ghost"} aria-pressed={h.counted === n * 60} onClick={() => onEnd(endFor(start, n, brk))}>{n} h</Button>)}
+      <span className="help">Présence {fmtDuration(h.presence)} · pause {brk} min non comptée · <strong>{fmtDuration(h.counted)} comptées</strong></span>
+    </div>
+  );
+}
+
 function NewAnimation({ site, brands, month, onCancel, onDone, run }: { site: SiteRow; brands: BrandRow[]; month: string; onCancel: () => void; onDone: () => void; run: (f: () => Promise<unknown>, msg: string) => Promise<void> }) {
-  const [v, setV] = useState({ brand_code: brands[0]?.code ?? "", start: "09:00", end: "18:00", break_minutes: 60, weekdays: [0, 1, 2, 3, 4], headcount: 1, mandatory: true });
+  const [v, setV] = useState({ brand_code: brands[0]?.code ?? "", start: "09:00", end: "18:00", break_minutes: 60, weekdays: [0, 1, 2, 3, 4, 5, 6], headcount: 1, mandatory: true });
   return (
     <form className="surface-2 stack" style={{ padding: "var(--sp-4)" }} aria-label={`Nouvelle animation — ${site.name}`}
       onSubmit={(e) => { e.preventDefault(); void run(() => api("/catalog/animations", { method: "POST", json: { site_code: site.code, ...v, from_month: month } }), `Animation ajoutée sur ${site.name} à partir de ${monthLabel(month)}.`).then(onDone); }}>
@@ -156,36 +180,98 @@ function NewAnimation({ site, brands, month, onCancel, onDone, run }: { site: Si
         <Field label="Pause (min)">{(p) => <Input {...p} type="number" min={0} max={240} value={v.break_minutes} onChange={(e) => setV({ ...v, break_minutes: Number(e.target.value) || 0 })} style={{ width: "6rem" }} />}</Field>
         <Field label="Personnes nécessaires">{(p) => <Input {...p} type="number" min={1} max={50} value={v.headcount} onChange={(e) => setV({ ...v, headcount: Math.max(1, Number(e.target.value) || 1) })} style={{ width: "6rem" }} />}</Field>
       </div>
-      <div><p className="label">Jours d&apos;activité</p><Weekdays label="Jours d'activité" value={v.weekdays} onChange={(w) => setV({ ...v, weekdays: w })} /></div>
+      <DayLength start={v.start} end={v.end} brk={v.break_minutes} onEnd={(end) => setV({ ...v, end })} />
+      <div><p className="label">Jours d&apos;activité <span className="faint">(du lundi au dimanche par défaut, décochez les jours sans besoin)</span></p><Weekdays label="Jours d'activité" value={v.weekdays} onChange={(w) => setV({ ...v, weekdays: w })} /></div>
       <label className="row"><input type="checkbox" checked={v.mandatory} onChange={(e) => setV({ ...v, mandatory: e.target.checked })} /> Shift obligatoire <span className="faint">— sinon : optionnel, planifié selon le budget</span></label>
       <div className="row modal-actions"><Button onClick={onCancel}>Annuler</Button><Button type="submit" variant="primary" disabled={!v.brand_code || !v.weekdays.length}>Ajouter l&apos;animation</Button></div>
     </form>
   );
 }
 
+/** Collaborateurs de la marque et leur niveau (prioritaire, secondaire, renfort) : même réglage que la fiche du collaborateur
+ *  (une seule source). Exemple : Cartier — Sahra prioritaire, Zaki secondaire, Chloé en renfort si nécessaire. */
 function AuthorizeModal({ brand, onClose, onDone }: { brand: BrandRow | null; onClose: () => void; onDone: (n: number) => void }) {
-  const emps = useApi<Emp[]>(brand ? "/employees" : null);
+  type Member = { id: string; name: string; level: string };
+  const team = useApi<{ team: Member[]; others: { id: string; name: string }[] }>(brand ? `/catalog/brands/${encodeURIComponent(brand.code)}/team` : null);
   const [sel, setSel] = useState<string[]>([]); const [level, setLevel] = useState("priority"); const [busy, setBusy] = useState(false); const [e, setE] = useState("");
-  const list = (emps.data ?? []).filter((x) => x.active && brand && !(brand.code in x.brands));
-  async function save() {
-    if (!brand) return; setBusy(true); setE("");
-    try { const r = await api<{ authorized: string[] }>(`/catalog/brands/${encodeURIComponent(brand.code)}/authorize`, { method: "POST", json: { employee_ids: sel, level } }); setSel([]); onDone(r.authorized.length); }
-    catch (x) { setE(err(x)); } finally { setBusy(false); }
+  const code = brand ? encodeURIComponent(brand.code) : "";
+  async function act(f: () => Promise<unknown>) {
+    setBusy(true); setE("");
+    try { await f(); team.reload(); invalidate(); } catch (x) { setE(err(x)); } finally { setBusy(false); }
   }
+  const add = () => act(async () => { const r = await api<{ authorized: string[] }>(`/catalog/brands/${code}/authorize`, { method: "POST", json: { employee_ids: sel, level } }); setSel([]); onDone(r.authorized.length); });
+  const LEVELS: [string, string][] = [["priority", "Prioritaire"], ["secondary", "Secondaire"], ["reinforce", "Renfort"]];
   return (
-    <Modal open={!!brand} onClose={() => !busy && onClose()} title={brand ? `Autoriser sur ${brand.name}` : ""} description="Réglage permanent de la fiche (« Marques et boutiques autorisées »).">
-      {brand && <div className="stack">
-        {list.length === 0 ? <p className="muted">Tous les collaborateurs actifs sont déjà autorisés sur cette marque.</p> : (
-          <ul className="check-list" aria-label="Collaborateurs à autoriser">{list.map((x) => (
-            <li key={x.id}><label className="row"><input type="checkbox" checked={sel.includes(x.id)} onChange={(ev) => setSel(ev.target.checked ? [...sel, x.id] : sel.filter((i) => i !== x.id))} />{x.name}</label></li>))}</ul>)}
-        <Field label="Priorité">{(p) => <Select {...p} value={level} onChange={(ev) => setLevel(ev.target.value)}><option value="priority">Prioritaire</option><option value="secondary">Secondaire</option><option value="reinforce">Renfort</option></Select>}</Field>
+    <Modal open={!!brand} onClose={() => !busy && onClose()} title={brand ? `Collaborateurs et priorités — ${brand.name}` : ""}
+      description="Prioritaires d'abord, secondaires ensuite, renfort si nécessaire. Le moteur combine ces niveaux avec les disponibilités, les limites et les besoins des autres marques.">
+      {brand && <div className="stack" data-testid="brand-team">
+        {!team.data ? <div className="skeleton" style={{ height: "6rem" }} aria-hidden="true" /> : team.data.team.length === 0 ? <p className="muted">Aucun collaborateur autorisé : aucun shift de cette marque ne pourra être attribué.</p> : (
+          <ul className="stack" style={{ listStyle: "none", padding: 0, margin: 0, gap: "var(--sp-1)" }} aria-label="Collaborateurs autorisés">{team.data.team.map((m) => (
+            <li key={m.id} className="row spread"><strong>{m.name}</strong>
+              <span className="row" style={{ flexWrap: "nowrap" }}>
+                <Select aria-label={`Niveau de ${m.name}`} value={m.level} disabled={busy} onChange={(ev) => act(() => api(`/catalog/brands/${code}/authorize`, { method: "POST", json: { employee_ids: [m.id], level: ev.target.value } }))}>
+                  {LEVELS.map(([k, v]) => <option key={k} value={k}>{v}</option>)}</Select>
+                <Button size="sm" variant="ghost" disabled={busy} aria-label={`Retirer ${m.name} de ${brand.name}`} onClick={() => act(() => api(`/catalog/brands/${code}/revoke`, { method: "POST", json: { employee_ids: [m.id] } }))}>Retirer</Button>
+              </span></li>))}</ul>)}
+        {(team.data?.others.length ?? 0) > 0 && (
+          <fieldset className="sheet-section"><legend className="h2">Autoriser d&apos;autres collaborateurs</legend>
+            <ul className="check-list" aria-label="Collaborateurs à autoriser">{team.data!.others.map((x) => (
+              <li key={x.id}><label className="row"><input type="checkbox" checked={sel.includes(x.id)} onChange={(ev) => setSel(ev.target.checked ? [...sel, x.id] : sel.filter((i) => i !== x.id))} />{x.name}</label></li>))}</ul>
+            <div className="row" style={{ alignItems: "flex-end" }}>
+              <Field label="Niveau">{(p) => <Select {...p} value={level} onChange={(ev) => setLevel(ev.target.value)}>{LEVELS.map(([k, v]) => <option key={k} value={k}>{v}</option>)}</Select>}</Field>
+              <Button variant="primary" onClick={add} disabled={busy || !sel.length}>Autoriser {sel.length || ""}</Button>
+            </div>
+          </fieldset>)}
         {e && <Callout kind="bad">{e}</Callout>}
-        <div className="row modal-actions"><Button onClick={onClose} disabled={busy}>Annuler</Button><Button variant="primary" onClick={save} disabled={busy || !sel.length}>Autoriser {sel.length || ""}</Button></div>
+        <div className="row modal-actions"><Button onClick={onClose} disabled={busy}>Fermer</Button></div>
       </div>}
     </Modal>
   );
 }
 
+/** Co-branding : deux marques animées ensemble sur les mêmes shifts. Réglage mémorisé dans la fiche des DEUX marques, à partir d'un mois
+ *  (les mois précédents et les heures déjà imputées ne changent pas). Le shift commun exige une personne autorisée pour les deux marques ;
+ *  ses heures sont réparties selon la part choisie, jamais comptées deux fois. */
+function CobrandingModal({ brand, brands, month, onClose, onDone }: { brand: BrandRow | null; brands: BrandRow[]; month: string; onClose: () => void; onDone: (msg: string) => void }) {
+  const cur = brand?.cobranding;
+  const [on, setOn] = useState(false); const [partner, setPartner] = useState(""); const [share, setShare] = useState(50);
+  const [busy, setBusy] = useState(false); const [e, setE] = useState("");
+  useEffect(() => { setOn(!!cur?.partner); setPartner(cur?.partner ?? ""); setShare(cur?.share ?? 50); setE(""); }, [brand?.code, cur?.partner, cur?.share]);
+  if (!brand) return null;
+  const options = brands.filter((b) => b.code !== brand.code && !b.archived);
+  const pname = options.find((b) => b.code === partner)?.name ?? "";
+  const split = (m: number) => fmtDuration(Math.round((m * share) / 100));
+  async function save() {
+    if (!brand) return;
+    setBusy(true); setE("");
+    try {
+      await api(`/catalog/brands/${encodeURIComponent(brand.code)}/cobranding`, { method: "PUT", json: { from_month: month, partner: on ? partner : null, share } });
+      onDone(on ? `Co-branding ${brand.name} + ${pname} (${share} % / ${100 - share} %) à partir de ${monthLabel(month)}.` : `Co-branding de ${brand.name} désactivé à partir de ${monthLabel(month)}.`);
+    } catch (x) { setE(err(x)); } finally { setBusy(false); }
+  }
+  return (
+    <Modal open onClose={() => !busy && onClose()} title={`Co-branding — ${brand.name}`}
+      description={`Shifts animés avec une marque partenaire, à partir de ${monthLabel(month)}. Les mois précédents et les heures déjà enregistrées ne changent pas.`}>
+      <div className="stack" data-testid="cobranding">
+        <label className="row"><input type="checkbox" checked={on} onChange={(ev) => setOn(ev.target.checked)} /> Animer {brand.name} avec une marque partenaire</label>
+        {on && <>
+          <div className="row" style={{ alignItems: "flex-end" }}>
+            <Field label="Marque partenaire">{(p) => <Select {...p} value={partner} onChange={(ev) => setPartner(ev.target.value)}><option value="">Choisir…</option>{options.map((b) => <option key={b.code} value={b.code}>{b.name}</option>)}</Select>}</Field>
+            <Field label={`Part de ${brand.name} (%)`}>{(p) => <Input {...p} type="number" min={1} max={99} value={share} onChange={(ev) => setShare(Math.min(99, Math.max(1, Number(ev.target.value) || 50)))} style={{ width: "6rem" }} />}</Field>
+          </div>
+          {partner && <p className="help" data-testid="cobranding-split">Journée de 8 h : {split(480)} {brand.name} + {fmtDuration(480 - Math.round((480 * share) / 100))} {pname}, comptées une seule fois pour la personne. Seuls les collaborateurs autorisés pour les deux marques peuvent tenir ces shifts{cur?.partner === partner && cur.authorized_both !== null ? ` (${cur.authorized_both} aujourd'hui)` : ""}.</p>}
+        </>}
+        {(cur?.history.length ?? 0) > 0 && <details><summary className="help">Historique</summary>
+          <ul className="help" style={{ margin: 0 }}>{cur!.history.map((h) => <li key={h.from}>{h.from <= "2000-12" ? "Depuis toujours" : `À partir de ${monthLabel(h.from)}`} : {h.partner ? `avec ${brands.find((b) => b.code === h.partner)?.name ?? h.partner} (${h.share} %)` : "désactivé"}</li>)}</ul></details>}
+        {e && <Callout kind="bad">{e}</Callout>}
+        <div className="row modal-actions">
+          <Button onClick={onClose} disabled={busy}>Annuler</Button>
+          <Button variant="primary" onClick={save} disabled={busy || (on && !partner)} aria-busy={busy}>Enregistrer à partir de {monthLabel(month)}</Button>
+        </div>
+      </div>
+    </Modal>
+  );
+}
 
 /** Budget de base d'une marque (heures de travail effectif par mois) : prérempli dans le budget de chaque NOUVEAU mois, ajustable mois par
  *  mois. Le modifier ne change jamais un mois déjà créé. Vide = non renseigné (rien n'est inventé). */

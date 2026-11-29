@@ -126,10 +126,10 @@ def test_free_shift_can_be_assigned_after_removal_and_second_shift_same_day_is_b
         used[x["employee_id"]] = used.get(x["employee_id"], 0) + x["effective_minutes"]
     other = next(x for x in sched(t) if x["day"] == a["day"] and used[x["employee_id"]] + a["effective_minutes"] <= 10560)  # sous le plafond
     twice = assign(t, next(c for c, e in t["emps"].items() if e["id"] == other["employee_id"]), a["shift_id"])
-    # deuxième shift le même jour : confirmation explicite exigée (enregistrement provisoire + rappel « À régulariser »), rien sans elle
-    assert twice.status_code == 409 and twice.json()["detail"]["code"] == "needs_confirmation"
+    # deuxième shift le même jour : jamais deux affectations incompatibles — « Déplacer » (son shift actuel deviendra non couvert) ou annuler
+    assert twice.status_code == 409 and twice.json()["detail"]["code"] == "needs_move"
     same = next(i for i in twice.json()["detail"]["issues"] if i["code"] == "SAME_DAY")
-    assert same["level"] == "override" and "À régulariser" in same["message"]
+    assert same["level"] == "move" and "Déplacer" in same["message"] and same["move"]["shift_id"] == other["shift_id"]
     n = len(sched(t))
     r = assign(t, code, a["shift_id"])
     assert r.status_code == 200 and r.json()["kind"] == "assign"
@@ -214,31 +214,25 @@ def test_read_only_role_cannot_modify_and_history_filters_by_employee(t):
 
 
 
-def test_double_affectation_confirmee_rappel_a_regulariser_cycle_complet(t):
-    """Remplacement confirmé malgré une affectation le même jour : enregistré provisoirement, rappel persistant rattaché aux deux
-    affectations, conflit bloquant la validation, puis disparition automatique dès que l'affectation initiale est retirée."""
+def test_deplacement_meme_jour_sans_double_affectation(t):
+    """Exigence 10 : si Sahra reprend le shift de Jane alors qu'elle travaille déjà ce jour-là, son affectation initiale est identifiée,
+    le poste qui deviendrait vacant est signalé, et rien n'est enregistré sans choix explicite. « Déplacer » : Sahra quitte son shift
+    (qui reste visible comme non couvert) et prend celui de Jane, en une seule opération ; aucune double affectation, même forcée."""
     o, pid = t["o"], t["pid"]
     rows = sched(t)
     a = next(x for x in rows if not x["locked"] and x["day"] > "2026-11-09")
-    used: dict = {}
-    for x in rows:
-        used[x["employee_id"]] = used.get(x["employee_id"], 0) + x["effective_minutes"]
     holder = next(x for x in rows if x["day"] == a["day"] and x["employee_id"] != a["employee_id"] and not x["locked"]
-                  and used[x["employee_id"]] + a["effective_minutes"] <= 10560
                   and all(b in next(e for e in t["emps"].values() if e["id"] == x["employee_id"])["brands"] for b in a["allocations"]))
     code = next(c for c, e in t["emps"].items() if e["id"] == holder["employee_id"])
-    r = assign(t, code, a["shift_id"], force=True)
+    r = assign(t, code, a["shift_id"], force=True)  # même avec une dérogation : refusé, le choix « Déplacer » est exigé
+    assert r.status_code == 409 and r.json()["detail"]["code"] == "needs_move" and r.json()["detail"]["move"]["shift_id"] == holder["shift_id"]
+    assert sched(t) == rows  # rien n'a changé
+    r = assign(t, code, a["shift_id"], move_same_day=True, force=True)
     assert r.status_code == 200, r.text
-    assert r.json()["regularizations"] == 1
-    items = o.get(f"/periods/{pid}/regularizations").json()
-    it = next(x for x in items if x["employee_id"] == holder["employee_id"])
-    assert it["new"]["shift_id"] == a["shift_id"] and it["initial"]["assignment_id"] == holder["assignment_id"] and it["day"] == a["day"]
-    assert assign(t, code, a["shift_id"], force=True).status_code == 409  # même shift déjà à lui : aucun rappel en double
-    assert len([x for x in o.get(f"/periods/{pid}/regularizations").json() if x["employee_id"] == holder["employee_id"]]) == 1
-    assert any("OVERLAP" in c or "REST" in c for c in o.get(f"/periods/{pid}/conflicts").json()["hard_violations"])  # conflit à corriger
-    v = o.post(f"/periods/{pid}/versions").json()
-    assert o.post(f"/versions/{v['id']}/validate").status_code == 409  # validation refusée tant que la double affectation existe
-    # traitement : retrait de l'affectation initiale -> le rappel disparaît, le poste libéré reste dans les besoins non couverts
-    assert o.delete(f"/assignments/{holder['assignment_id']}").status_code == 204
-    assert not [x for x in o.get(f"/periods/{pid}/regularizations").json() if x["employee_id"] == holder["employee_id"]]
-    assert any(u["shift_id"] == holder["shift_id"] for u in o.get(f"/periods/{pid}/schedule").json()["uncovered"])
+    assert [v["shift_id"] for v in r.json()["vacated"]] == [holder["shift_id"]]
+    after = sched(t)
+    assert [x["shift_id"] for x in after if x["employee_id"] == holder["employee_id"] and x["day"] == a["day"]] == [a["shift_id"]]  # une seule
+    assert any(u["shift_id"] == holder["shift_id"] for u in o.get(f"/periods/{pid}/schedule").json()["uncovered"])  # le besoin reste visible
+    name = t["emps"][code]["name"]
+    assert not [c for c in o.get(f"/periods/{pid}/conflicts").json()["hard_violations"] if ("OVERLAP" in c or "REST" in c) and name in c]
+    assert not [x for x in o.get(f"/periods/{pid}/regularizations").json() if x["employee_id"] == holder["employee_id"]]  # aucune double

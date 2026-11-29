@@ -32,7 +32,7 @@ type BrandRow = { code: string; base_minutes?: number | null; name: string; grou
   need_mandatory_minutes: number; need_optional_minutes: number; shifts: number; animation_days: number; sites: { code: string; name: string }[]; schedules: string[]; checks: Check[] };
 type SiteRow = { code: string; name: string; archived: boolean; active: boolean; shifts: number; minutes: number; brands: { code: string; name: string }[] };
 type Readiness = { period: PeriodRow; days: number; sundays: number; saturdays: number; employees: { included: number; excluded: string[]; contract_ended: string[]; inactive: string[] };
-  brands: { active: string[]; inactive: string[] }; sites: { active: string[]; inactive: string[] }; budget_minutes: number; shifts: number; mandatory_shifts: number; effective_minutes: number;
+  brands: { active: string[]; inactive: string[] }; cobranding?: { brands: string[]; shares: number[]; shifts: number; authorized_both: number }[]; sites: { active: string[]; inactive: string[] }; budget_minutes: number; shifts: number; mandatory_shifts: number; effective_minutes: number;
   sunday_shifts: number; sundays_reserved: number; unavailabilities: Record<string, number>; unavailable_days: number;
   constraints: { max_days_exceptions: number; sunday_quotas: number; strict_time_prefs: number; max_days: number }; issues: Check[]; ready: boolean };
 const err = (e: unknown) => (e instanceof Error ? e.message : "Opération impossible");
@@ -339,6 +339,7 @@ function StepReview({ pid, goTo }: { pid: string; goTo: (n: number) => void }) {
         <div className="stack" style={{ marginTop: "var(--sp-3)" }}>
           {d.employees.excluded.length > 0 && <p className="help"><strong>Exclus ce mois :</strong> {d.employees.excluded.join(", ")}</p>}
           {d.employees.contract_ended.length > 0 && <p className="help"><strong>Contrat terminé :</strong> {d.employees.contract_ended.join(", ")}</p>}
+          {(d.cobranding?.length ?? 0) > 0 && <p className="help" data-testid="ready-cobranding"><strong>Co-branding :</strong> {d.cobranding!.map((c) => `${c.brands[0]} + ${c.brands[1]} (${c.shares[0]} % / ${c.shares[1]} %, ${c.shifts} shifts communs, ${c.authorized_both} personne(s) autorisée(s) pour les deux)`).join(" · ")}</p>}
           {d.brands.inactive.length > 0 && <p className="help"><strong>Marques inactives :</strong> {d.brands.inactive.join(", ")}</p>}
           {d.sites.inactive.length > 0 && <p className="help"><strong>Sites inactifs :</strong> {d.sites.inactive.join(", ")}</p>}
           {Object.keys(d.unavailabilities).length > 0 && <p className="help"><strong>Indisponibilités :</strong> {Object.entries(d.unavailabilities).map(([n, k]) => `${n} (${k} j)`).join(", ")}</p>}

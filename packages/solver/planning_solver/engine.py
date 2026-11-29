@@ -14,11 +14,11 @@ from typing import Callable, Dict, List, Optional
 
 from ortools.sat.python import cp_model
 
-from .context import (FAIR_TIERS, counted_minutes, realized_targets, cost_units, coverage_cost, hours_units, individual_penalty, ineligibility, min_days_need, period_of, prepare,
+from .context import (FAIR_TIERS, min_week_needs, counted_minutes, realized_targets, cost_units, coverage_cost, hours_units, individual_penalty, ineligibility, min_days_need, period_of, prepare,
                       preference_checks, presence_needs, relation_pairs, scoped_avoid_pairs, history_excess)
 from .diagnostics import diagnose_uncovered, min_days_blockers, min_days_core_issue, min_days_group_conflicts, missing_data, core_issue
 from .metrics import plan_metrics
-from .model import (Assignment, DEFAULT_WEIGHTS, Issue, LEVELS, REINFORCE, SECONDARY, Slot, SolverInput, SolverResult)
+from .model import (Assignment, DEFAULT_WEIGHTS, Issue, LATE_CATEGORIES, LEVELS, REINFORCE, SECONDARY, Slot, SolverInput, SolverResult)
 from .objective import evaluate
 from .sundays import sunday_summary
 from .validator import validate
@@ -224,6 +224,10 @@ def solve(inp: SolverInput, cancel: Optional[threading.Event] = None, progress: 
                 mine_w = [s for s in by_emp[e.id] if s.day in wdays]
                 if mine_w:
                     m.Add(sum(x[e.id, s.id] * s.effective_minutes for s in mine_w) <= max(0, min(caps) - outside_minutes[e.id, wkey]))
+        for wdays_m, need_w in min_week_needs(prep, e):  # minimum de jours par semaine (contrainte dure)
+            vs_w = [wk(e.id, d) for d in wdays_m if wk(e.id, d) is not None]
+            if vs_w:
+                m.Add(sum(vs_w) >= need_w)
         if e.max_days_count is not None and e.max_days_period == "month":
             vs_m = [wk(e.id, d) for d in days if wk(e.id, d) is not None]
             if len(vs_m) > e.max_days_count:
@@ -390,14 +394,19 @@ def solve(inp: SolverInput, cancel: Optional[threading.Event] = None, progress: 
                 m.Add(mx >= sum(xs))
         terms["balance"].append(W["balance"] * mx)
 
-    # Horaires opposés quand les deux travaillent le même jour (préférence paramétrée, aucun nom dans le moteur)
+    # « Shifts différents » quand les deux travaillent le même jour (l'un le matin, l'autre l'après-midi) : obligatoire ou préférence.
+    # Ce n'est PAS « aucun chevauchement » : 6 h–15 h et 12 h–21 h sont des shifts différents qui se chevauchent (règle distincte).
     for e in inp.employees:
         if not e.opposite_of or e.opposite_of not in emps or e.id > e.opposite_of:
             continue
+        strict = e.opposite_strict or emps[e.opposite_of].opposite_strict
         for d in days:
             for per in ("matin", "milieu", "apres_midi"):
                 a = [x[e.id, s.id] for s in by_emp[e.id] if s.day == d and period_of(s) == per]
                 b = [x[e.opposite_of, s.id] for s in by_emp[e.opposite_of] if s.day == d and period_of(s) == per]
+                if a and b and strict:
+                    m.Add(sum(a) + sum(b) <= 1)
+                    continue
                 if a and b:
                     v = m.NewBoolVar(f"fam_{e.id}_{d}_{per}")
                     m.Add(v >= sum(a) + sum(b) - 1)
@@ -501,13 +510,13 @@ def solve(inp: SolverInput, cancel: Optional[threading.Event] = None, progress: 
     terms["sunday_balance"].append(W["sunday_balance"] * mx_sun)
     terms["days_balance"].append(W["days_balance"] * mx_days)
 
-    # Alternance matin / soir : pénalité quand deux jours consécutifs passent d'un extrême à l'autre
+    # Alternance matin / tardif (après-midi ou soir) : pénalité quand deux jours consécutifs passent d'un extrême à l'autre
     for e in inp.employees:
         cat_vars: Dict[tuple, Dict[str, list]] = defaultdict(lambda: defaultdict(list))
         for s in by_emp[e.id]:
             c = prep.category[s.id]
-            if c in ("matin", "soir"):
-                cat_vars[s.day][c].append(x[e.id, s.id])
+            if c is not None and c != "middle":
+                cat_vars[s.day]["soir" if c in LATE_CATEGORIES else c].append(x[e.id, s.id])
         for i, d in enumerate(days[:-1]):
             a, b = cat_vars.get(d), cat_vars.get(days[i + 1])
             if not a or not b:

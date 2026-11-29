@@ -9,6 +9,8 @@ import { errText } from "@/lib/wfm";
 import { brandColor } from "@/lib/brand";
 import { hourRange, longDate, previewConflicts } from "@/lib/reassign";
 import { fmtHM, History, type Assignment } from "@/lib/schedule";
+import { moveOf, parseDetail, type AssignDetail } from "@/lib/manualShift";
+import { AlertStep } from "@/components/planning/DayShiftsModal";
 
 type Emp = { id: string; name: string; brands?: Record<string, string> };
 export type Pending = { a: Assignment; to: Emp; from: Emp | undefined };
@@ -25,21 +27,30 @@ export function useReassign({ all, emps, refresh, getSchedule }: { all: Assignme
   const [pending, setPending] = useState<Pending | null>(null);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
+  const [problem, setProblem] = useState<AssignDetail | null>(null); // contraintes signalées par le serveur AVANT tout enregistrement
+  const [reason, setReason] = useState("");
   const byId = useMemo(() => new Map(emps.map((e) => [e.id, e])), [emps]);
 
-  const commit = useCallback(async (a: Assignment, toId: string, record: boolean): Promise<boolean> => {
+  const commit = useCallback(async (a: Assignment, toId: string, record: boolean, opts: { force?: boolean; move?: boolean; reason?: string } = {}): Promise<boolean> => {
     try {
-      // titulaire affiché envoyé : si un autre utilisateur a changé ce shift entre-temps, rien n'est écrasé (refus explicite)
-      const r = await api<{ conflicts: string[] }>(`/assignments/${a.assignment_id}`, { method: "PUT", json: { employee_id: toId, expected_employee_id: a.employee_id } });
+      // titulaire affiché envoyé : si un autre utilisateur a changé ce shift entre-temps, rien n'est écrasé (refus explicite) ; mêmes
+      // contrôles que depuis la journée : règle non dérogeable -> refus ; dérogation -> confirmation ; déjà affecté ce jour-là -> « Déplacer »
+      const r = await api<{ conflicts: string[]; vacated?: { site: string; start: string; end: string }[] }>(`/assignments/${a.assignment_id}`, { method: "PUT",
+        json: { employee_id: toId, expected_employee_id: a.employee_id, force: !!opts.force, move_same_day: !!opts.move, reason: opts.reason?.trim() || null } });
       if (record) history.current.push({ assignmentId: a.assignment_id, from: a.employee_id, to: toId });
       const mine = r.conflicts.filter((c) => c.includes(a.slot_key));
       const who = byId.get(toId)?.name ?? "le collaborateur";
       const undo = record ? { label: "Annuler", run: () => { void step("undo"); } } : undefined;
-      toast.push(mine.length ? `Shift réaffecté à ${who} — ${mine.length} conflit(s) détecté(s) : voir la carte signalée.` : `Shift réaffecté à ${who}.`, mine.length ? "warn" : "ok", undo);
+      const left = (r.vacated ?? []).map((v) => `${v.site} ${v.start}–${v.end}`).join(", ");
+      toast.push((mine.length ? `Shift réaffecté à ${who} — ${mine.length} conflit(s) détecté(s) : voir la carte signalée.` : `Shift réaffecté à ${who}.`)
+        + (left ? ` ${who} a quitté son shift ${left} : il est maintenant non couvert, à pourvoir.` : ""), mine.length || left ? "warn" : "ok", left ? undefined : undo);
+      setProblem(null);
       refresh(); bump((x) => x + 1);
       return true;
     } catch (e: unknown) {
       const msg = errText(e, "erreur inconnue");
+      const d = parseDetail(e);
+      if (d && ["needs_move", "needs_confirmation", "blocked", "forbidden"].includes(d.code)) { setProblem(d); setError(""); return false; }
       const stale = e instanceof ApiError && (e.detail as { code?: string } | undefined)?.code === "stale";
       setError(stale ? msg : `Le remplacement n'a pas pu être enregistré (${msg}). L'affectation d'origine est conservée.`);
       if (stale) refresh(); // la nouvelle situation s'affiche aussitôt
@@ -67,22 +78,25 @@ export function useReassign({ all, emps, refresh, getSchedule }: { all: Assignme
     setError(""); setPending({ a, to, from: byId.get(a.employee_id) });
   }, [byId, toast]);
 
-  const cancel = useCallback(() => { if (!saving) { setPending(null); setError(""); } }, [saving]);
-  async function confirm() {
+  const cancel = useCallback(() => { if (!saving) { setPending(null); setError(""); setProblem(null); setReason(""); } }, [saving]);
+  async function confirm(opts: { force?: boolean; move?: boolean } = {}) {
     if (!pending || saving) return;
     setSaving(true); setError("");
-    const ok = await commit(pending.a, pending.to.id, true);
+    const ok = await commit(pending.a, pending.to.id, true, { ...opts, reason });
     setSaving(false);
-    if (ok) setPending(null);
+    if (ok) { setPending(null); setReason(""); }
   }
 
   const dialog = (
-    <ConfirmDialog pending={pending} all={all} saving={saving} error={error} onCancel={cancel} onConfirm={confirm} />
+    <ConfirmDialog pending={pending} all={all} saving={saving} error={error} onCancel={cancel} onConfirm={() => confirm()}
+      problem={problem} reason={reason} setReason={setReason}
+      onAccept={() => confirm({ force: true, move: moveOf(problem?.issues) !== null })} onMove={() => confirm({ move: true })} />
   );
   return { request, undo: () => step("undo"), redo: () => step("redo"), canUndo: history.current.canUndo, canRedo: history.current.canRedo, dialog };
 }
 
-export function ConfirmDialog({ pending, all, saving, error, onCancel, onConfirm }: { pending: Pending | null; all: Assignment[]; saving: boolean; error: string; onCancel: () => void; onConfirm: () => void }) {
+export function ConfirmDialog({ pending, all, saving, error, onCancel, onConfirm, problem, reason = "", setReason = () => {}, onAccept = () => {}, onMove }: { pending: Pending | null; all: Assignment[]; saving: boolean; error: string; onCancel: () => void; onConfirm: () => void;
+  problem?: AssignDetail | null; reason?: string; setReason?: (s: string) => void; onAccept?: () => void; onMove?: () => void }) {
   const cancelRef = useRef<HTMLButtonElement>(null);
   const a = pending?.a;
   const warnings = pending && a ? previewConflicts(a, pending.to.id, all, pending.to.brands) : [];
@@ -104,17 +118,22 @@ export function ConfirmDialog({ pending, all, saving, error, onCancel, onConfirm
             <div><dt>Marque{brands.length > 1 ? "s" : ""}</dt><dd className="row">{brands.map((b) => <Badge key={b}><i className="dot" style={{ ["--c" as string]: brandColor(b) }} />{b}</Badge>)}</dd></div>
             <div><dt>Travail effectif</dt><dd className="num">{fmtHM(a.effective_minutes)} <span className="faint">(présence {fmtHM(a.presence_minutes)}, pause {a.break_minutes} min)</span></dd></div>
           </dl>
-          {warnings.length > 0 ? (
-            <Callout kind="warn" title={`${warnings.length} avertissement${warnings.length > 1 ? "s" : ""} avant enregistrement`}>
-              <ul style={{ margin: 0, paddingLeft: "1.1rem" }}>{warnings.map((w) => <li key={w.text}>{w.text}</li>)}</ul>
-              <p className="help" style={{ marginTop: "var(--sp-1)" }}>Vous pouvez confirmer : le conflit sera enregistré et signalé sur la carte.</p>
-            </Callout>
-          ) : <p className="help"><Icon name="info" size={13} style={{ verticalAlign: "-2px" }} /> Aucun conflit détecté à l&apos;avance. Le serveur revérifie toutes les contraintes après l&apos;enregistrement.</p>}
-          {error && <Callout kind="bad" title="Échec de l'enregistrement">{error}</Callout>}
-          <div className="row modal-actions">
-            <Button ref={cancelRef} onClick={onCancel} disabled={saving}>Annuler</Button>
-            <Button variant="primary" onClick={onConfirm} disabled={saving} aria-busy={saving}>{saving ? "Enregistrement…" : "Confirmer le remplacement"}</Button>
-          </div>
+          {problem ? (
+            <AlertStep detail={problem} name={pending.to.name} shift={`${longDate(a.day)}, ${a.site}, ${hourRange(a.start, a.end)}`} reason={reason} setReason={setReason}
+              busy={saving} onCancel={onCancel} onAccept={onAccept} onMove={onMove} />
+          ) : <>
+            {warnings.length > 0 ? (
+              <Callout kind="warn" title={`${warnings.length} avertissement${warnings.length > 1 ? "s" : ""} avant enregistrement`}>
+                <ul style={{ margin: 0, paddingLeft: "1.1rem" }}>{warnings.map((w) => <li key={w.text}>{w.text}</li>)}</ul>
+                <p className="help" style={{ marginTop: "var(--sp-1)" }}>Le serveur vérifie ces contraintes avant d&apos;enregistrer : rien n&apos;est enregistré sans votre choix (déplacer, déroger ou annuler).</p>
+              </Callout>
+            ) : <p className="help"><Icon name="info" size={13} style={{ verticalAlign: "-2px" }} /> Aucun conflit détecté à l&apos;avance. Le serveur vérifie toutes les contraintes avant d&apos;enregistrer.</p>}
+            {error && <Callout kind="bad" title="Échec de l'enregistrement">{error}</Callout>}
+            <div className="row modal-actions">
+              <Button ref={cancelRef} onClick={onCancel} disabled={saving}>Annuler</Button>
+              <Button variant="primary" onClick={onConfirm} disabled={saving} aria-busy={saving}>{saving ? "Enregistrement…" : "Confirmer le remplacement"}</Button>
+            </div>
+          </>}
         </>
       )}
     </Modal>

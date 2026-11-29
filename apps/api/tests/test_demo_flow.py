@@ -87,6 +87,14 @@ def _room(s) -> dict:
     return {k: 10560 - v for k, v in used.items()}
 
 
+def _free_on(s, eid, day):
+    """Ce collaborateur ne travaille ni ce jour-là ni la veille ou le lendemain (aucun « même jour » ni repos en jeu)."""
+    import datetime as _dt
+    d = _dt.date.fromisoformat(day)
+    near = {(d + _dt.timedelta(days=k)).isoformat() for k in (-1, 0, 1)}
+    return not any(x["employee_id"] == eid and x["day"] in near for x in s["assignments"])
+
+
 def test_monthly_cap_refuses_a_manual_move_beyond_176_hours(demo):
     """Précondition créée explicitement (et non plus supposée du résultat du moteur, désormais équilibré) : le plafond de l'entreprise
     est fixé aux heures actuelles du collaborateur le plus chargé PARMI CEUX qui peuvent recevoir un shift d'un collègue (marques de sa
@@ -97,7 +105,8 @@ def test_monthly_cap_refuses_a_manual_move_beyond_176_hours(demo):
     for x in s["assignments"]:
         used[x["employee_id"]] = used.get(x["employee_id"], 0) + x["effective_minutes"]
     allowed = {e["id"]: set(e["brands"]) for e in p.get("/employees").json()}
-    movable = {eid: next((x for x in s["assignments"] if x["employee_id"] != eid and not x["locked"] and set(x["allocations"]) <= allowed[eid]), None)
+    movable = {eid: next((x for x in s["assignments"] if x["employee_id"] != eid and not x["locked"] and set(x["allocations"]) <= allowed[eid]
+                          and _free_on(s, eid, x["day"])), None)
                for eid in used}
     top, top_min = max(((k, v) for k, v in used.items() if movable[k]), key=lambda kv: kv[1])
     assert top_min % 60 == 0
@@ -105,7 +114,10 @@ def test_monthly_cap_refuses_a_manual_move_beyond_176_hours(demo):
     try:
         a = movable[top]
         r = p.put(f"/assignments/{a['assignment_id']}", json={"employee_id": top})
-        assert r.status_code == 409 and r.json()["detail"]["code"] == "monthly_cap" and f"{top_min // 60} h" in r.json()["detail"]["message"]
+        # refusé AVANT tout enregistrement (même contrôle que l'attribution depuis la journée), avec le plafond en cause
+        d = r.json()["detail"]
+        assert r.status_code == 409 and (d["code"] == "monthly_cap" or any(i["code"] == "MONTHLY_CAP" and i["level"] == "blocking" for i in d["issues"]))
+        assert f"{top_min // 60} h" in r.text
         assert next(x for x in p.get(f"/periods/{demo['pid']}/schedule").json()["assignments"] if x["assignment_id"] == a["assignment_id"])["employee_id"] == a["employee_id"]
     finally:
         assert o.put("/settings/monthly-cap", json={"hours": 176}).status_code == 200
@@ -121,8 +133,17 @@ def test_manual_move_reports_conflicts_immediately(demo):
     a, other = next((a, x) for a in s["assignments"] if a["slot_key"].startswith("GVA9") and not a["locked"]
                     for x in s["assignments"] if x["day"] == a["day"] and x["employee_id"] != a["employee_id"] and x["slot_key"].startswith("GVA3")
                     and not x["locked"] and room[x["employee_id"]] >= a["effective_minutes"] and all(b in brands[x["employee_id"]] for b in a["allocations"]))
-    r = p.put(f"/assignments/{a['assignment_id']}", json={"employee_id": other["employee_id"]})
-    assert r.status_code == 200 and any("OVERLAP" in c or "REST" in c for c in r.json()["conflicts"])
+    # collègue déjà affecté ce jour-là : jamais deux affectations incompatibles — rien n'est enregistré sans « Déplacer »
+    r = p.put(f"/assignments/{a['assignment_id']}", json={"employee_id": other["employee_id"], "expected_employee_id": a["employee_id"]})
+    assert r.status_code == 409 and r.json()["detail"]["code"] == "needs_move" and r.json()["detail"]["move"]["shift_id"] == other["shift_id"]
+    assert next(x for x in p.get(f"/periods/{demo['pid']}/schedule").json()["assignments"] if x["assignment_id"] == a["assignment_id"])["employee_id"] == a["employee_id"]
+    r = p.put(f"/assignments/{a['assignment_id']}", json={"employee_id": other["employee_id"], "expected_employee_id": a["employee_id"], "move_same_day": True})
+    if r.status_code == 409 and r.json()["detail"]["code"] in ("needs_confirmation", "forbidden"):
+        return  # d'autres règles en jeu (repos avec la veille…) : signalées, jamais appliquées sans confirmation — comportement attendu
+    assert r.status_code == 200, r.text
+    assert [v["shift_id"] for v in r.json()["vacated"]] == [other["shift_id"]]  # le poste libéré est signalé
+    name = next(e["name"] for e in p.get("/employees").json() if e["id"] == other["employee_id"])
+    assert not [c for c in r.json()["conflicts"] if ("OVERLAP" in c or "REST" in c) and name in c]  # aucune double affectation enregistrée
 
 
 def test_versions_compare_and_publish_refused_when_exploratory(demo):
@@ -133,7 +154,8 @@ def test_versions_compare_and_publish_refused_when_exploratory(demo):
     a = next(x for x in s["assignments"] if x["slot_key"].startswith("GVA3") and not x["locked"])
     emps = sorted(p.get("/employees").json(), key=lambda e: e["code"])
     room = _room(s)
-    alt = next(e for e in emps if e["id"] != a["employee_id"] and room.get(e["id"], 10560) >= a["effective_minutes"])  # pas d'hypothèse sur un prénom ; sous le plafond mensuel
+    alt = next(e for e in emps if e["id"] != a["employee_id"] and room.get(e["id"], 10560) >= a["effective_minutes"] and _free_on(s, e["id"], a["day"])
+               and all(b in e["brands"] for b in a["allocations"]))  # pas d'hypothèse sur un prénom ; sous le plafond ; libre ce jour-là
     moved = p.put(f"/assignments/{a['assignment_id']}", json={"employee_id": alt["id"]})
     assert moved.status_code == 200, moved.text
     v2 = p.post(f"/periods/{demo['pid']}/versions").json()

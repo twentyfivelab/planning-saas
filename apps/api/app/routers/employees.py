@@ -11,7 +11,7 @@ from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
-from sqlalchemy import func, select
+from sqlalchemy import Text, func, select
 from sqlalchemy.exc import IntegrityError
 
 from planning_solver.model import fmt_minutes
@@ -145,7 +145,7 @@ class OnboardIn(Identity):
     available_weekdays: Weekdays = []  # vide = non déclaré (tous les jours)
     unavailable_weekdays: Weekdays = []
     unavailable_dates: List[date] = Field(default=[], max_length=400)
-    time_pref: Optional[Literal["matin", "middle", "soir"]] = None
+    time_pref: Optional[Literal["matin", "middle", "apres_midi", "soir"]] = None
     time_pref_strict: bool = False
     min_days_month: Optional[int] = Field(None, ge=1, le=31)
     max_days_month: Optional[int] = Field(None, ge=1, le=31)
@@ -297,25 +297,62 @@ def _upcoming(ctx: Ctx, e: m.Employee, since: date) -> List[dict]:
     return [{"period": n, "assignments": c} for n, c in rows]
 
 
+def _history(ctx: Ctx, e: m.Employee) -> dict:
+    """Historique d'un collaborateur : affectations (tous plannings), heures réelles, demandes, versions et archives qui le citent.
+    Avec un historique, il est ARCHIVÉ (jamais effacé) pour préserver les anciens plannings."""
+    n_assign = ctx.db.scalar(select(func.count()).select_from(m.Assignment).where(m.Assignment.employee_id == e.id)) or 0
+    n_time = ctx.db.scalar(select(func.count()).select_from(m.TimeEntry).where(m.TimeEntry.employee_id == e.id)) or 0
+    n_req = ctx.db.scalar(select(func.count()).select_from(m.EmployeeRequest).where(m.EmployeeRequest.employee_id == e.id)) or 0
+    ref = str(e.id)
+    n_vers = ctx.db.scalar(select(func.count()).select_from(m.ScheduleVersion).where(func.cast(m.ScheduleVersion.snapshot, Text).contains(ref))) or 0
+    n_arch = ctx.db.scalar(select(func.count()).select_from(m.PlanningPeriod).where(func.cast(m.PlanningPeriod.deletion_archive, Text).contains(ref))) or 0
+    return {"assignments": n_assign, "time_entries": n_time, "requests": n_req, "versions": n_vers, "archives": n_arch,
+            "has_history": bool(n_assign or n_time or n_req or n_vers or n_arch)}
+
+
 @router.get("/employees/{eid}/deletion-preview")
 def deletion_preview(eid: str, ctx: Ctx = Depends(require("employees.write"))):
-    """Ce que la suppression implique : affectations à venir dans les plannings existants (conservées, à réattribuer)."""
+    """Ce que le retrait implique : avec un historique, archivage (anciens plannings intacts, plus jamais proposé) ; sans historique,
+    suppression définitive possible (double confirmation à l'écran). Affectations à venir conservées, à réattribuer."""
     e = get_or_404(ctx, m.Employee, eid)
-    return {"name": e.name, "removed_on": _today().isoformat(), "upcoming": _upcoming(ctx, e, _today())}
+    return {"name": e.name, "removed_on": _today().isoformat(), "upcoming": _upcoming(ctx, e, _today()), **_history(ctx, e)}
 
 
 @router.delete("/employees/{eid}")
-def delete_employee(eid: str, ctx: Ctx = Depends(require("employees.write"))):
-    """Suppression : le collaborateur n'est plus proposé ni planifié à partir d'aujourd'hui. Ses affectations et son historique restent."""
+def delete_employee(eid: str, permanent: bool = False, ctx: Ctx = Depends(require("employees.write"))):
+    """Par défaut, ARCHIVAGE : le collaborateur n'est plus proposé ni planifié à partir d'aujourd'hui ; ses affectations, ses anciens plannings
+    et son historique restent intacts, et il peut être réintégré. `permanent=true` : suppression définitive, refusée s'il a un historique."""
     e = get_or_404(ctx, m.Employee, eid)
+    if permanent:
+        hist = _history(ctx, e)
+        if hist["has_history"]:
+            raise HTTPException(409, detail={"code": "has_history", **hist, "message": f"{e.name} figure dans des plannings, des heures réelles, des demandes ou "
+                                             "des versions : la suppression définitive effacerait cet historique. Archivez-le à la place."})
+        name = e.name
+        audit(ctx, "employee.delete_permanent", "employee", e.id, {"name": name})
+        for model in (m.EmploymentContract, m.Unavailability, m.Availability, m.PartialAbsence, m.LeaveRequest, m.EmployeePreference, m.EmployeeSkill,
+                      m.EmployeeMonthParams, m.PeriodEmployee):
+            for row in ctx.db.scalars(select(model).where(model.employee_id == e.id)):
+                ctx.db.delete(row)
+        for row in ctx.db.scalars(select(m.RelationshipPreference).where((m.RelationshipPreference.employee_id == e.id) | (m.RelationshipPreference.other_employee_id == e.id))):
+            ctx.db.delete(row)
+        for u in ctx.db.scalars(select(m.User).where(m.User.employee_id == e.id)):
+            u.employee_id = None
+        ctx.db.flush()
+        ctx.db.delete(e)
+        try:
+            ctx.db.flush()
+        except IntegrityError:
+            raise HTTPException(409, detail={"code": "has_history", "message": f"{name} est encore référencé : archivez-le à la place."})
+        return {"id": eid, "name": name, "permanent": True, "message": f"Le collaborateur {name} a été supprimé définitivement."}
     if e.deleted_at is not None:
-        raise HTTPException(409, f"{e.name} a déjà été supprimé·e.")
+        raise HTTPException(409, f"{e.name} a déjà été archivé·e.")
     e.deleted_at, e.deleted_by, e.removed_on = datetime.now(timezone.utc), ctx.user.id, _today()
     up = _upcoming(ctx, e, e.removed_on)
     ctx.db.flush()
     audit(ctx, "employee.delete", "employee", e.id, {"name": e.name, "removed_on": e.removed_on.isoformat(), "upcoming": up})
     return {"id": str(e.id), "name": e.name, "removed_on": e.removed_on.isoformat(), "upcoming": up,
-            "message": f"Le collaborateur {e.name} a été supprimé avec succès."}
+            "message": f"Le collaborateur {e.name} a été archivé : il n'est plus proposé pour les nouvelles affectations ; ses anciens plannings sont intacts."}
 
 
 @router.post("/employees/{eid}/restore")

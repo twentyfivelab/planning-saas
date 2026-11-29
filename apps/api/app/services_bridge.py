@@ -14,7 +14,7 @@ from planning_solver.strategies import BY_KEY as STRATEGIES, apply_strategy
 from planning_solver.timecalc import shift_hours, split_allocation
 from planning_solver.weights import engine_weights
 
-from . import models as m
+from . import cobranding, models as m
 from .frozen import apply_config, apply_fiche, config_of, fiche_of
 
 
@@ -93,9 +93,11 @@ def build_input(db: Session, period: m.PlanningPeriod, cfg_overrides: Optional[d
     off_brands |= {b.code for b in brands.values() if b.archived_from and b.archived_from <= start}  # archivé à partir d'un mois : les mois antérieurs restent intacts
     off_sites |= {x.code for x in _all(db, m.Site) if x.archived_from and x.archived_from <= start}
     missions = {x.id: x for x in _all(db, m.Mission)}
+    # imputation effective du mois : co-branding de la marque compris (réglage en vigueur au 1er du mois, mémorisé dans la fiche de la marque)
+    alloc_of = {r.id: cobranding.allocations(r, brands, start.replace(day=1)) for r in _all(db, m.StaffingRequirement)}
     reqs = [r for r in _all(db, m.StaffingRequirement)
             if (r.valid_from is None or r.valid_from <= end) and (r.valid_to is None or r.valid_to >= start)  # version de besoin en vigueur
-            and r.site_code not in off_sites and not any(b in off_brands for b in r.allocations)
+            and r.site_code not in off_sites and not any(b in off_brands for b in alloc_of[r.id])
             and (r.mission_id is None or (r.mission_id in missions and missions[r.mission_id].status in PLANNED_MISSION_STATUSES))]  # mission en brouillon ou annulée : rien à planifier
     while d <= end:
         for r in reqs:
@@ -106,14 +108,14 @@ def build_input(db: Session, period: m.PlanningPeriod, cfg_overrides: Optional[d
                 continue
             # jours de fonctionnement des marques : contrainte dure (une mission client fixe ses propres jours)
             if r.mission_id is None and any(brands.get(b) and brands[b].active_weekdays and d.weekday() not in brands[b].active_weekdays
-                                            for b in r.allocations):
+                                            for b in alloc_of[r.id]):
                 continue
             t = templates[r.template_id]
             h = shift_hours(d, t.start_time, t.end_time, t.break_minutes)
             for k in range(max(1, r.headcount or 1)):  # une personne par shift : « N personnes » = N shifts identiques
                 slots.append(Slot(
                     f"{r.code}{'' if k == 0 else f'#{k + 1}'}|{d.isoformat()}", d, r.site_code, t.start_time, t.end_time, t.break_minutes,
-                    split_allocation(h.effective_minutes, {b: float(v) for b, v in r.allocations.items()}),
+                    split_allocation(h.effective_minutes, alloc_of[r.id]),
                     tag=t.tag, template_id=t.code, required_skills=tuple(r.required_skills or ()),
                     mandatory=r.mandatory, day_group=f"{r.flex_group}|{d.isoformat()}" if r.flex_group else None,
                     stagger_group=r.stagger_group, priority=r.priority or 3, mission=missions[r.mission_id].code if r.mission_id else None))
@@ -164,6 +166,7 @@ def build_input(db: Session, period: m.PlanningPeriod, cfg_overrides: Optional[d
         prefs[p.employee_id].append(p)
     relationships = list(_all(db, m.RelationshipPreference))
     rel = {r.employee_id: r.other_employee_id for r in relationships if r.kind == "opposite_shifts"}
+    opp_strict = {x for r in relationships if r.kind == "opposite_shifts" and r.strict for x in (r.employee_id, r.other_employee_id)}
     for a_, b_ in list(rel.items()):  # une relation saisie dans un seul sens vaut pour les deux collaborateurs
         rel.setdefault(b_, a_)
     codes = {e.id: e.code for e in _all(db, m.Employee)}
@@ -201,11 +204,11 @@ def build_input(db: Session, period: m.PlanningPeriod, cfg_overrides: Optional[d
         se = SEmployee(e.code, e.name, dict(e.brands or {}), skills={s for s in emp_skills[e.id] if s},
                        weight=e.allocation_weight,
                        max_days_count=e.max_days_count, max_days_period=e.max_days_period,
-                       min_days_month=e.min_days_month, max_days_month=e.max_days_month,
+                       min_days_month=e.min_days_month, max_days_month=e.max_days_month, min_days_week=e.min_days_week,
                        time_pref=e.time_pref, time_pref_strict=e.time_pref_strict,
                        available_weekdays=set(avail[e.id]) if avail.get(e.id) else None,
                        unavailable_weekdays=set(unav_wd[e.id]),
-                       opposite_of=codes.get(rel.get(e.id)) if e.id in rel else None,
+                       opposite_of=codes.get(rel.get(e.id)) if e.id in rel else None, opposite_strict=e.id in opp_strict,
                        relations=[Relation(r.kind, codes[r.other_employee_id], r.strict, r.scope or "site_day") for r in relationships
                                   if r.employee_id == e.id and r.kind != "opposite_shifts" and r.other_employee_id in codes])
         c = contracts.get(e.id)
@@ -441,8 +444,11 @@ def persist_result(db: Session, tenant_id, period: m.PlanningPeriod, inp: Solver
 def brand_schedules(db: Session) -> Dict[str, list]:
     """Horaires autorisés PAR MARQUE : modèles dont la portée est la boutique de la marque, la marque ou son groupe."""
     brand_sites: Dict[str, list] = defaultdict(list)
+    every = {b.code: b for b in _all(db, m.Brand)}
+    ever = cobranding.partners_ever(every)
     for r in _all(db, m.StaffingRequirement):
-        for b in r.allocations:
+        own = list(r.allocations) + ([p for b in r.allocations for p in sorted(ever.get(b, ()))] if len(r.allocations) == 1 and r.mission_id is None else [])
+        for b in own:
             if r.site_code not in brand_sites[b]:
                 brand_sites[b].append(r.site_code)
     templates = list(db.scalars(select(m.ShiftTemplate).order_by(m.ShiftTemplate.start_time)))

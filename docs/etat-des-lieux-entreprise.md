@@ -11,6 +11,10 @@ La plateforme n'est pas présentée comme commercialisable : règles juridiques 
 - Parcours complets : assistant de création de mois, budgets préremplis, génération, modifications manuelles contrôlées (dérogations tracées), propositions de remplacement acceptées par les collaborateurs, suivi de couverture, versions, validation et publication, suppression protégée et récupération d'archive, notifications internes.
 - Protections de fiabilité : enregistrement automatique avec état réel et « Réessayer », pas d'écriture dans un planning supprimé, annulation fiable d'un calcul, aucune double affectation (verrous et index uniques), propositions protégées contre les doubles clics.
 
+**Corrigé et ajouté le 29/11 (spécification en 14 points, détail dans `docs/suivi-wfm.md`)**
+- Réaffectation directe et attribution depuis la journée contrôlées AVANT l'enregistrement ; plus jamais deux shifts le même jour pour une personne : « Déplacer » (son shift devient non couvert, visible) ou annuler ; les remplacements acceptés par les collaborateurs suivent la même règle.
+- Co-branding mémorisé dans la fiche des deux marques, par mois, 4 h + 4 h sans double comptage ; quatre préférences horaires ; minimum de jours par semaine ; « shifts différents » obligatoire ; suppression définitive sans historique (double confirmation), archivage sinon.
+
 **Défauts bloquants corrigés le 19/11**
 - Modifications simultanées : déplacement, horaires, échange, retrait et transfert groupé pouvaient écraser silencieusement la modification d'un autre manager → corrigé (lot 1 ci-dessous).
 - Annulation pendant un calcul (solution enregistrée malgré tout) et calcul terminé après la suppression du planning (écriture dans le planning supprimé) → corrigés, protégés en base.

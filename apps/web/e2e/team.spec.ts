@@ -65,17 +65,22 @@ test("ajout d'un collaborateur : fiche complète, message seul, doublon vérifi�
   await expect(form.getByRole("button", { name: /autre personne : ajouter quand même/ })).toBeVisible();
   await form.getByRole("button", { name: "Annuler" }).click();
   expect(((await j(page, "/employees")) as Emp[]).filter((x) => x.name === full)).toHaveLength(1);
-  // suppression : question exacte, Annuler ne fait rien, Supprimer retire le collaborateur
+  // retrait : sans historique, suppression définitive possible avec DOUBLE confirmation ; ici on choisit l'archivage (une confirmation)
   const row = page.getByRole("row", { name: new RegExp(`^${full} `) });
-  await row.getByRole("button", { name: "Supprimer" }).click();
-  const dlg = page.getByRole("dialog", { name: `Êtes-vous sûr de vouloir supprimer le collaborateur ${full} ?` });
-  await expect(dlg).toBeVisible();
-  await expect(dlg.getByRole("button")).toHaveText(["Annuler", "Supprimer"]);
+  await row.getByRole("button", { name: "Archiver ou supprimer" }).click();
+  const dlg = page.getByTestId("employee-remove");
+  await expect(page.getByRole("dialog", { name: `Supprimer ${full} ?` })).toBeVisible();
+  await expect(dlg.getByRole("button")).toHaveText(["Annuler", "Archiver plutôt", "Supprimer définitivement…"]);
+  await dlg.getByRole("button", { name: "Supprimer définitivement…" }).click(); // première confirmation : rien n'est encore effacé
+  await expect(page.getByRole("dialog", { name: `Supprimer définitivement ${full} ?` })).toBeVisible();
+  await expect(dlg.getByRole("button")).toHaveText(["Revenir", "Oui, supprimer définitivement"]);
+  await dlg.getByRole("button", { name: "Revenir" }).click();
+  expect(((await j(page, "/employees")) as Emp[]).some((x) => x.name === full)).toBe(true); // toujours là
   await dlg.getByRole("button", { name: "Annuler" }).click();
   await expect(row).toBeVisible();
-  await row.getByRole("button", { name: "Supprimer" }).click();
-  await dlg.getByRole("button", { name: "Supprimer" }).click();
-  await expect(page.getByRole("status").filter({ hasText: `Le collaborateur ${full} a été supprimé avec succès.` })).toBeVisible();
+  await row.getByRole("button", { name: "Archiver ou supprimer" }).click();
+  await dlg.getByRole("button", { name: "Archiver plutôt" }).click();
+  await expect(page.getByRole("status").filter({ hasText: `Le collaborateur ${full} a été archivé` })).toBeVisible();
   await expect(row).toBeHidden();
   await expect(page.getByTestId("deleted-employees")).toContainText(full);
   expect(((await j(page, "/employees")) as Emp[]).some((x) => x.name === full)).toBe(false);

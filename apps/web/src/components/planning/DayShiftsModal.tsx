@@ -10,7 +10,7 @@ import { invalidate } from "@/lib/invalidate";
 import { brandColor } from "@/lib/brand";
 import { fmtHM } from "@/lib/schedule";
 import { hourRange, longDate } from "@/lib/reassign";
-import { blockingOf, canAccept, parseDetail, rowLabel, sortRows, type AssignDetail, type DayRow } from "@/lib/manualShift";
+import { blockingOf, canAccept, moveOf, parseDetail, rowLabel, sortRows, type AssignDetail, type DayRow } from "@/lib/manualShift";
 
 export type DayTarget = { emp: { id: string; name: string; brands?: Record<string, string> }; day: string } | null;
 type Day = { day: string; shifts: DayRow[]; employee_has_shift: DayRow | null; can_override: boolean };
@@ -29,12 +29,14 @@ export function DayShiftsModal({ target, periodId, onClose, onChanged, onCreateN
   const cancelRef = useRef<HTMLButtonElement>(null);
   useEffect(() => { setView({ step: "list" }); setErr(""); setReason(""); }, [target]);
 
-  async function submit(row: DayRow, force: boolean) {
+  async function submit(row: DayRow, force: boolean, move = false) {
     if (!target || busy) return;
     setBusy(true); setErr("");
     try {
-      await api(`/periods/${periodId}/manual-assign`, { method: "POST", json: { employee_id: target.emp.id, shift_id: row.shift_id, force, reason: reason.trim() || null, expected_from: row.assigned_to?.id ?? "free" } });
-      toast.push(row.status === "assigned" ? `Shift de ${row.assigned_to?.name} transféré à ${target.emp.name}.` : `Shift attribué à ${target.emp.name}.`, force ? "warn" : "ok");
+      const r = await api<{ vacated?: { day: string; site: string; start: string; end: string }[] }>(`/periods/${periodId}/manual-assign`, { method: "POST", json: { employee_id: target.emp.id, shift_id: row.shift_id, force, move_same_day: move, reason: reason.trim() || null, expected_from: row.assigned_to?.id ?? "free" } });
+      const left = (r.vacated ?? []).map((v) => `${v.site} ${v.start}–${v.end}`).join(", ");
+      toast.push((row.status === "assigned" ? `Shift de ${row.assigned_to?.name} transféré à ${target.emp.name}.` : `Shift attribué à ${target.emp.name}.`)
+        + (left ? ` ${target.emp.name} a quitté son shift ${left} : il est maintenant non couvert, à pourvoir.` : ""), force || left ? "warn" : "ok");
       onChanged();
     } catch (e: unknown) {
       const d = parseDetail(e);
@@ -101,13 +103,14 @@ export function DayShiftsModal({ target, periodId, onClose, onChanged, onCreateN
         </div>
       )}
       {target && view.step === "alert" && <AlertStep detail={view.detail} name={name} shift={`${view.row.brands.join(" + ") || view.row.site} · ${view.row.site} · ${hourRange(view.row.start, view.row.end)}`} reason={reason} setReason={setReason} busy={busy}
-        onCancel={() => { setView({ step: "list" }); setReason(""); }} onAccept={() => submit(view.row, true)} />}
+        onCancel={() => { setView({ step: "list" }); setReason(""); }} onAccept={() => submit(view.row, true, moveOf(view.detail.issues) !== null)} onMove={() => submit(view.row, false, true)} />}
     </Modal>
   );
 }
 
-export function AlertStep({ detail, name, shift, reason, setReason, busy, onCancel, onAccept }: { detail: AssignDetail; name: string; shift: string; reason: string; setReason: (s: string) => void; busy: boolean; onCancel: () => void; onAccept: () => void }) {
+export function AlertStep({ detail, name, shift, reason, setReason, busy, onCancel, onAccept, onMove }: { detail: AssignDetail; name: string; shift: string; reason: string; setReason: (s: string) => void; busy: boolean; onCancel: () => void; onAccept: () => void; onMove?: () => void }) {
   const blocking = blockingOf(detail.issues);
+  const move = detail.code === "needs_move" ? moveOf(detail.issues) : null;
   const accept = canAccept(detail);
   return (
     <div className="stack" role="alertdialog" aria-label="Contraintes détectées">
@@ -119,6 +122,7 @@ export function AlertStep({ detail, name, shift, reason, setReason, busy, onCanc
               <strong>{i.rule ?? i.code}</strong>
               {i.legal && <Badge tone="warn">Règle légale ou de référence</Badge>}
               {i.level === "blocking" && <Badge tone="bad">Non dérogeable</Badge>}
+              {i.level === "move" && <Badge tone="warn">Déjà affecté·e ce jour-là</Badge>}
               {i.level === "soft" && <Badge tone="info">Préférence</Badge>}
               <span className="issue-msg">{i.message}</span>
               {(i.limit || i.reached) && <dl className="issue-facts">
@@ -130,14 +134,16 @@ export function AlertStep({ detail, name, shift, reason, setReason, busy, onCanc
           {!detail.issues?.length && <li>{detail.message}</li>}
         </ul>
       </Callout>
-      {blocking.length > 0 ? <p className="help">Cette règle ne peut pas être contournée. Annulez : le planning reste inchangé.</p>
+      {move ? <p className="help" data-testid="move-consequence"><strong>Déplacer</strong> : {name} quitte son shift {move.move?.label} et prend celui-ci, en une seule opération. {move.consequence} Aucune double affectation n&apos;est enregistrée. Ou annulez : le planning reste inchangé.</p>
+        : blocking.length > 0 ? <p className="help">Cette règle ne peut pas être contournée. Annulez : le planning reste inchangé.</p>
         : accept ? <>
           <p className="help">Vous pouvez accepter quand même : l&apos;affectation sera enregistrée, verrouillée et signalée comme dérogation dans l&apos;historique (date, utilisateur, motif).</p>
           <Field label="Motif de la dérogation (facultatif)">{(p) => <Input {...p} value={reason} maxLength={300} placeholder={`Pourquoi affecter ${name} malgré l'alerte ?`} onChange={(e) => setReason(e.target.value)} />}</Field>
         </> : <p className="help">{detail.code === "forbidden" ? detail.message : detail.refusal ?? "Seul un propriétaire, un administrateur ou un manager peut approuver une dérogation."}</p>}
       <div className="row modal-actions">
         <Button onClick={onCancel} disabled={busy} autoFocus>Annuler</Button>
-        {accept && <Button variant="primary" icon="check" onClick={onAccept} disabled={busy} aria-busy={busy}>{busy ? "Enregistrement…" : "Accepter quand même"}</Button>}
+        {move && onMove && <Button variant="primary" icon="swap" onClick={onMove} disabled={busy} aria-busy={busy}>{busy ? "Enregistrement…" : `Déplacer ${name}`}</Button>}
+        {!move && accept && <Button variant="primary" icon="check" onClick={onAccept} disabled={busy} aria-busy={busy}>{busy ? "Enregistrement…" : "Accepter quand même"}</Button>}
       </div>
     </div>
   );

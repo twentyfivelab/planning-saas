@@ -80,9 +80,9 @@ test("fiche : minimum et maximum de jours par mois côte à côte (1–30), jour
   const [a, b] = [await min.boundingBox(), await max.boundingBox()];
   expect(Math.abs(a!.y - b!.y)).toBeLessThan(4); expect(b!.x).toBeGreaterThan(a!.x + a!.width - 2);
   for (const sel of [min, max]) { const opts = await sel.locator("option").allTextContents(); expect(opts[0]).toBe("Pas de préférence"); expect(opts).toHaveLength(31); expect(opts.at(-1)).toBe("30"); }
-  expect(await dlg.getByLabel("Jours par semaine", { exact: true }).locator("option").allTextContents()).toEqual(["Pas de préférence", "1", "2", "3", "4", "5", "6", "7"]);
+  expect(await dlg.getByLabel("Maximum par semaine", { exact: true }).locator("option").allTextContents()).toEqual(["Pas de préférence", "1", "2", "3", "4", "5", "6", "7"]);
   await expect(dlg.getByTestId("days-month")).toContainText("le plafond de 176 h de travail effectif par mois (tous sites et marques cumulés) reste toujours appliqué");
-  expect(await dlg.getByLabel("Préférence horaire", { exact: true }).locator("option").allTextContents()).toEqual(["Pas de préférence", "Matin", "Middle shift", "Soir"]);
+  expect(await dlg.getByLabel("Préférence horaire", { exact: true }).locator("option").allTextContents()).toEqual(["Pas de préférence", "Matin", "Intermédiaire", "Après-midi", "Soir"]);
   expect(await dlg.getByLabel("Nombre de dimanches").locator("option").allTextContents()).toEqual(["Pas de préférence", "0 dimanche", "1 dimanche", "2 dimanches", "3 dimanches", "4 dimanches", "5 dimanches"]);
 });
 
@@ -97,7 +97,7 @@ test("fiche : enregistrement AUTOMATIQUE, incohérence bloquée, persistance san
   await dlg.getByLabel("Maximum de jours par mois").selectOption("20");
   await expect.poll(async () => (await emps(page)).zaki.min_days_month).toBe(12);
   expect((await emps(page)).zaki).toMatchObject({ min_days_month: 12, max_days_month: 20 });
-  await dlg.getByLabel("Jours par semaine", { exact: true }).selectOption("4");
+  await dlg.getByLabel("Maximum par semaine", { exact: true }).selectOption("4");
   await expect.poll(async () => (await emps(page)).zaki.max_days_count).toBe(4);
   expect((await emps(page)).zaki).toMatchObject({ max_days_count: 4, max_days_period: "week" });
   await dlg.getByRole("button", { name: "Fermer" }).click();

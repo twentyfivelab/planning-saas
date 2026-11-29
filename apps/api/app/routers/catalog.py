@@ -13,6 +13,7 @@ from sqlalchemy import select
 
 from planning_solver.timecalc import shift_hours
 
+from .. import cobranding
 from .. import models as m
 from ..deps import Ctx, audit, get_or_404, require
 from .months import parse_month
@@ -42,29 +43,84 @@ def catalog(month: Optional[str] = None, ctx: Ctx = Depends(require("referential
     for r in ctx.db.scalars(select(m.StaffingRequirement)):
         uses[r.template_id] = uses.get(r.template_id, 0) + 1
     brands = {b.code: b for b in ctx.db.scalars(select(m.Brand))}
+    ref = first or date.today().replace(day=1)  # co-branding affiché : celui du mois consulté (sinon du mois en cours)
     anim: dict = {}
     for r in ctx.db.scalars(select(m.StaffingRequirement).order_by(m.StaffingRequirement.code)):
         if not _in_month(r, first):
             continue
         t = templates[r.template_id]
         anim.setdefault(r.site_code, []).append({
-            "id": str(r.id), "code": r.code, "brands": [{"code": b, "name": brands[b].name if b in brands else b} for b in r.allocations],
+            "id": str(r.id), "code": r.code, "brands": [{"code": b, "name": brands[b].name if b in brands else b} for b in cobranding.allocations(r, brands, ref)],
+            "cobranded": len(cobranding.allocations(r, brands, ref)) > len(r.allocations or {}),
             "start": t.start_time.isoformat()[:5], "end": t.end_time.isoformat()[:5], "break_minutes": t.break_minutes,
             "weekdays": sorted(r.weekdays or []), "dates": r.dates or [], "headcount": r.headcount or 1, "mandatory": r.mandatory,
             "valid_from": r.valid_from.isoformat() if r.valid_from else None, "valid_to": r.valid_to.isoformat() if r.valid_to else None,
             "shared_schedule": uses.get(r.template_id, 0) > 1, "hypothesis": t.is_hypothesis})
     n_auth: dict = {}
+    both: dict = {}  # personnes autorisées pour les DEUX marques d'un couple (seules à pouvoir tenir un shift commun)
     for e in ctx.db.scalars(select(m.Employee).where(m.Employee.active.is_(True), m.Employee.deleted_at.is_(None))):
         for b in (e.brands or {}):
             n_auth[b] = n_auth.get(b, 0) + 1
+            for p in (e.brands or {}):
+                both[(b, p)] = both.get((b, p), 0) + 1
     sites = [{"code": s.code, "name": s.name, "archived_from": s.archived_from.isoformat() if s.archived_from else None,
               "archived": bool(s.archived_from and first and s.archived_from <= first),
               "animations": sorted(anim.get(s.code, []), key=lambda a: (a["brands"][0]["name"] if a["brands"] else "", a["start"]))}
              for s in ctx.db.scalars(select(m.Site).order_by(m.Site.name))]
     return {"month": first.isoformat() if first else None, "sites": sites,
             "brands": [{"code": b.code, "name": b.name, "group_code": b.group_code, "base_budget_minutes": b.base_budget_minutes, "archived_from": b.archived_from.isoformat() if b.archived_from else None,
-                        "archived": bool(b.archived_from and first and b.archived_from <= first), "authorized_employees": n_auth.get(b.code, 0)}
+                        "archived": bool(b.archived_from and first and b.archived_from <= first), "authorized_employees": n_auth.get(b.code, 0),
+                        "cobranding": _cobranding_view(b, brands, ref, both)}
                        for b in sorted(brands.values(), key=lambda x: (x.group_code or "~", x.name))]}
+
+
+def _cobranding_view(b: m.Brand, brands: dict, ref: date, both: dict) -> dict:
+    co = cobranding.active(b, ref)
+    since = next((x["from"] for x in reversed(cobranding.entries(b)) if x["from"] <= ref.isoformat()), None)
+    return {"partner": co[0] if co else None, "partner_name": brands[co[0]].name if co and co[0] in brands else None,
+            "share": co[1] if co else cobranding.DEFAULT_SHARE, "since": since if co else None,
+            "authorized_both": both.get((b.code, co[0]), 0) if co else None,
+            "history": [{"from": x["from"][:7], "partner": x.get("partner"), "share": x.get("share")} for x in cobranding.entries(b)]}
+
+
+class CobrandingIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    from_month: str  # AAAA-MM : premier mois concerné (les mois précédents restent inchangés)
+    partner: Optional[str] = Field(None, max_length=64)  # None = désactiver
+    share: int = Field(cobranding.DEFAULT_SHARE, ge=1, le=99)  # part de CETTE marque, le partenaire reçoit le reste
+
+
+@router.put("/catalog/brands/{code}/cobranding")
+def set_cobranding(code: str, body: CobrandingIn, ctx: Ctx = Depends(require("referential.write"))):
+    """Associe (ou dissocie) deux marques à partir d'un mois. Réglage symétrique : visible et identique depuis les deux fiches.
+    Les shifts de ces marques deviennent communs (personne autorisée pour les deux, heures réparties sans double comptage)."""
+    brands = {b.code: b for b in ctx.db.scalars(select(m.Brand))}
+    b = brands.get(code)
+    if b is None:
+        raise HTTPException(404, "Marque inconnue")
+    first = parse_month(body.from_month)
+    old = cobranding.active(b, first)
+    if body.partner is not None:
+        p = brands.get(body.partner)
+        if p is None:
+            raise HTTPException(422, "Marque partenaire inconnue")
+        if p.code == b.code:
+            raise HTTPException(422, "Une marque ne peut pas être associée à elle-même.")
+        if p.archived_from and p.archived_from <= first:
+            raise HTTPException(422, f"{p.name} est archivée à partir de ce mois.")
+        theirs = cobranding.active(p, first)
+        if theirs and theirs[0] != b.code:
+            other = brands[theirs[0]].name if theirs[0] in brands else theirs[0]
+            raise HTTPException(409, f"{p.name} est déjà associée à {other} à partir de ce mois : désactivez d'abord ce co-branding.")
+    if old and old[0] != body.partner and old[0] in brands:
+        cobranding.set_from(brands[old[0]], first, None, cobranding.DEFAULT_SHARE)  # ancien partenaire : dissocié à partir du même mois
+    cobranding.set_from(b, first, body.partner, body.share)
+    if body.partner is not None:
+        cobranding.set_from(brands[body.partner], first, b.code, 100 - body.share)
+    ctx.db.flush()
+    audit(ctx, "catalog.brand_cobranding", "brand", b.id, {"code": code, "from": first.isoformat(), "before": list(old) if old else None,
+                                                           "partner": body.partner, "share": body.share})
+    return {"code": code, "partner": body.partner, "share": body.share, "from": first.isoformat()[:7]}
 
 
 class SiteIn(BaseModel):
@@ -320,3 +376,41 @@ def authorize(code: str, body: AuthorizeIn, ctx: Ctx = Depends(require("employee
     if done:
         audit(ctx, "catalog.brand_authorize", "brand", code, {"employees": done, "level": body.level})
     return {"authorized": done}
+
+
+class RevokeIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    employee_ids: List[uuid.UUID] = Field(max_length=2000)
+
+
+@router.get("/catalog/brands/{code}/team")
+def brand_team(code: str, ctx: Ctx = Depends(require("employees.read"))):
+    """Collaborateurs autorisés sur la marque, par niveau (prioritaire, secondaire, renfort), et collaborateurs actifs non autorisés.
+    Même réglage que la fiche du collaborateur (« Marques et boutiques autorisées ») : une seule source de vérité."""
+    if ctx.db.scalar(select(m.Brand).where(m.Brand.code == code)) is None:
+        raise HTTPException(404, "Marque inconnue")
+    team, others = [], []
+    for e in ctx.db.scalars(select(m.Employee).where(m.Employee.deleted_at.is_(None)).order_by(m.Employee.name)):
+        row = {"id": str(e.id), "name": e.name, "active": e.active}
+        (team.append({**row, "level": (e.brands or {})[code]}) if code in (e.brands or {}) else others.append(row))
+    order = {"priority": 0, "secondary": 1, "reinforce": 2}
+    team.sort(key=lambda r: (order.get(r["level"], 3), r["name"]))
+    return {"brand": code, "team": team, "others": [o for o in others if o["active"]]}
+
+
+@router.post("/catalog/brands/{code}/revoke")
+def revoke(code: str, body: RevokeIn, ctx: Ctx = Depends(require("employees.write"))):
+    """Retire l'autorisation de la marque (réglage permanent de la fiche). Les plannings déjà enregistrés ne changent pas."""
+    if ctx.db.scalar(select(m.Brand).where(m.Brand.code == code)) is None:
+        raise HTTPException(404, "Marque inconnue")
+    done = []
+    for eid in body.employee_ids:
+        e = ctx.db.get(m.Employee, eid)
+        if e is None:
+            raise HTTPException(422, "Collaborateur inconnu")
+        if code in (e.brands or {}):
+            e.brands = {k: v for k, v in e.brands.items() if k != code}
+            done.append(e.name)
+    if done:
+        audit(ctx, "catalog.brand_revoke", "brand", code, {"employees": done})
+    return {"revoked": done}

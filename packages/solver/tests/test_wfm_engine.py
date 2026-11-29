@@ -95,7 +95,7 @@ def test_hierarchie_la_couverture_prime_meme_si_les_preferences_pesent_plus():
     weights = {**DEFAULT_WEIGHTS, "coverage": 1, "time_pref": 5000}
     def build(h):
         return SolverInput(d, d, [slot(f"X|{d}", d, "S", (6, 0), (15, 0)), slot(f"Y|{d}", d, "S", (12, 0), (21, 0))],
-                           [emp("anna", time_pref="soir"), emp("bea", time_pref="soir")], [], cfg(weights=weights, hierarchical=h))
+                           [emp("anna", time_pref="apres_midi"), emp("bea", time_pref="apres_midi")], [], cfg(weights=weights, hierarchical=h))
     assert solve(build(False)).uncovered_slots == [f"X|{d}"]
     r = solve(build(True))
     assert r.uncovered_slots == [] and not r.hard_violations

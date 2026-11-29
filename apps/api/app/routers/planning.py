@@ -217,6 +217,9 @@ class MoveIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
     employee_id: uuid.UUID
     expected_employee_id: Optional[uuid.UUID] = None  # titulaire affiché à l'écran : refus si un autre utilisateur l'a changé entre-temps
+    force: bool = False  # dérogation explicite (rôle d'administration), tracée ; jamais pour une règle non dérogeable
+    reason: Optional[str] = Field(None, max_length=300)
+    move_same_day: bool = False  # la personne déjà affectée ce jour-là quitte son shift (qui devient non couvert) pour prendre celui-ci
 
 
 @router.put("/assignments/{aid}")
@@ -242,15 +245,49 @@ def reassign(aid: str, body: MoveIn, ctx: Ctx = Depends(require("planning.edit")
     missing = sorted(b for b in brands if b not in (new.brands or {}))
     if missing:  # une marque non sélectionnée dans la fiche n'est jamais attribuée
         raise HTTPException(422, f"{', '.join(missing)} n'est pas autorisée pour {new.name} (fiche collaborateur).")
+    # mêmes contrôles qu'une attribution depuis la journée, AVANT d'enregistrer : règle non dérogeable -> refus ; dérogation -> confirmation
+    # explicite (tracée) ; personne déjà affectée ce jour-là -> « Déplacer » (son shift devient non couvert) ou annuler
+    from .manual_shifts import _issues, override_refusal
+    p = ctx.db.get(m.PlanningPeriod, a.period_id)
+    issues = _issues(ctx, p, new, sh0, a)
+    moving = [i for i in issues if i["level"] == "move"]
+    if moving and not body.move_same_day:
+        raise HTTPException(409, detail={"code": "needs_move", "issues": issues, "can_override": False, "move": moving[0].get("move"),
+                                         "message": f"{new.name} est déjà affecté·e ce jour-là : déplacez son affectation (son shift actuel deviendra non couvert) ou annulez."})
+    olds = []
+    if moving:
+        olds = list(ctx.db.execute(select(m.Assignment, m.Shift).join(m.Shift, m.Shift.id == m.Assignment.shift_id)
+                                   .where(m.Assignment.employee_id == new.id, m.Shift.day == sh0.day, m.Shift.id != sh0.id).with_for_update(of=m.Assignment)).all())
+        if any(oa.locked for oa, _osh in olds):
+            raise HTTPException(409, detail={"code": "blocked", "issues": [], "can_override": False,
+                                             "message": f"L'affectation actuelle de {new.name} ce jour-là est verrouillée : déverrouillez-la d'abord."})
+        issues = _issues(ctx, p, new, sh0, a, released=tuple(osh.id for _oa, osh in olds))
+    if any(i["level"] == "blocking" for i in issues):
+        raise HTTPException(409, detail={"code": "blocked", "issues": issues, "can_override": False,
+                                         "message": "Cette affectation est impossible : une règle non dérogeable est en cause."})
+    refusal = override_refusal(ctx, (new.id, a.employee_id))
+    if issues and not body.force:
+        raise HTTPException(409, detail={"code": "needs_confirmation", "issues": issues, "can_override": refusal is None, "refusal": refusal,
+                                         "message": "Des contraintes ne sont pas respectées. Confirmez pour déroger, ou annulez."})
+    if issues and refusal is not None:
+        raise HTTPException(403, detail={"code": "forbidden", "issues": issues, "can_override": False, "message": refusal})
+    vacated = []
+    from ..history import assignment_detail, shift_context
+    for oa, osh in olds:
+        audit(ctx, "assignment.manual_remove", "assignment", oa.id, {**shift_context(ctx.db, osh), "from": {"id": str(new.id), "name": new.name}, "to": None,
+                                                                    "reason": "déplacé·e sur un autre shift du même jour", "vacated": True})
+        vacated.append({"shift_id": str(osh.id), "day": osh.day.isoformat(), "site": osh.site_code, "start": osh.start_time.isoformat()[:5], "end": osh.end_time.isoformat()[:5]})
+        ctx.db.delete(oa)
+    ctx.db.flush()
     old = ctx.db.get(m.Employee, a.employee_id)
     a.employee_id, a.source = body.employee_id, "manual"
     ctx.db.flush()
     guard_monthly_cap(ctx.db, ctx.tenant_id, before_minutes, [new.id], month)
     regularize.resolve(ctx.db, a.period_id)
     regularize.register_doubles(ctx.db, ctx.tenant_id, a.period_id, new.id, a.id, ctx.user.id)  # double affectation : rappel
-    from ..history import assignment_detail
-    audit(ctx, "assignment.reassign", "assignment", a.id, assignment_detail(ctx.db, ctx.db.get(m.Shift, a.shift_id), old, new))
-    return {"id": str(a.id), "conflicts": _conflicts(ctx, a.period_id)}
+    extra = {"forced": bool(issues), "reason": body.reason, "issues": [i["message"] for i in issues]} if issues else {}
+    audit(ctx, "assignment.reassign", "assignment", a.id, assignment_detail(ctx.db, ctx.db.get(m.Shift, a.shift_id), old, new, **extra))
+    return {"id": str(a.id), "conflicts": _conflicts(ctx, a.period_id), "vacated": vacated, "forced": bool(issues)}
 
 
 def _allowed_schedules(ctx: Ctx, sh: m.Shift) -> list:

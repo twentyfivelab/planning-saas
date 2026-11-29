@@ -2,7 +2,7 @@
 import { FormEvent, useState } from "react";
 import { useMe } from "@/components/Shell";
 import { useApi, usePeriod } from "@/components/hooks";
-import { Badge, Button, Card, EmptyState, ErrorState, Field, Input, PageHead, SearchInput, SkeletonCard } from "@/components/ui/primitives";
+import { Badge, Button, Callout, Card, EmptyState, ErrorState, Field, Input, PageHead, SearchInput, SkeletonCard } from "@/components/ui/primitives";
 import { SundayCounter } from "@/components/planning/EmployeeSheet";
 import { useMonthSheet, type SheetEmp as Emp } from "@/components/planning/useMonthSheet";
 import { MonthSwitcher } from "@/components/MonthSwitcher";
@@ -19,7 +19,7 @@ import { IntegrationModal, type Added } from "@/components/planning/IntegrationM
 import { invalidate } from "@/lib/invalidate";
 
 type Deleted = { id: string; name: string; removed_on: string | null; deleted_at: string };
-type Preview = { name: string; removed_on: string; upcoming: { period: string; assignments: number }[] };
+type Preview = { name: string; removed_on: string; upcoming: { period: string; assignments: number }[]; has_history: boolean; assignments: number; versions: number; archives: number; time_entries: number; requests: number };
 type Contract = { id: string; employee_id: string; start_date: string | null; end_date: string | null; activity_rate: number | null; weekly_minutes: number | null; monthly_min_minutes: number | null; monthly_target_minutes: number | null; monthly_max_minutes: number | null; weekly_max_minutes: number | null; overtime_allowed: boolean; contract_type: string | null; hourly_cost_cents: number | null; legal_regime: string | null };
 
 export default function Employees() {
@@ -43,11 +43,12 @@ export default function Employees() {
   const [empMonth, setEmpMonth] = useState<{ id: string; name: string } | null>(null);
   const [identity, setIdentity] = useState<string | null>(null);
   const [del, setDel] = useState<Emp | null>(null); const [preview, setPreview] = useState<Preview | null>(null); const [busy, setBusy] = useState(false);
+  const [sure, setSure] = useState(false); // suppression définitive : seconde confirmation
   const refreshAll = () => { sheetCtl.reload(); all.reload(); contracts.reload(); invalidate(); };
-  async function askDelete(e: Emp) { setDel(e); setPreview(null); try { setPreview(await api<Preview>(`/employees/${e.id}/deletion-preview`)); } catch { /* la question reste posée sans le détail */ } }
-  async function confirmDelete() {
+  async function askDelete(e: Emp) { setDel(e); setPreview(null); setSure(false); try { setPreview(await api<Preview>(`/employees/${e.id}/deletion-preview`)); } catch { /* la question reste posée sans le détail */ } }
+  async function confirmDelete(permanent: boolean) {
     if (!del) return; setBusy(true);
-    try { const r = await api<{ message: string }>(`/employees/${del.id}`, { method: "DELETE" }); setDel(null); toast.push(r.message, "ok"); refreshAll(); }
+    try { const r = await api<{ message: string }>(`/employees/${del.id}${permanent ? "?permanent=true" : ""}`, { method: "DELETE" }); setDel(null); setSure(false); toast.push(r.message, "ok"); refreshAll(); }
     catch (err: unknown) { toast.push(errText(err), "bad"); } finally { setBusy(false); }
   }
   async function restore(d: Deleted) {
@@ -88,16 +89,16 @@ export default function Employees() {
                   <td data-label="Limites"><div className="row">{summarize(sheetCtl.effective(e)).length ? summarize(sheetCtl.effective(e)).map((t) => <Badge key={t} tone="accent">{t}</Badge>) : <span className="faint">Pas de préférence</span>}</div></td>
                   <td className="num" data-label="Poids">{e.allocation_weight}</td>
                   <td data-label="Contrat">{has(e.id) ? <Badge tone="ok" icon="check">Saisi</Badge> : <Badge tone="warn" icon="alert">{t("to_fill")}</Badge>}</td>
-                  <td><div className="row" style={{ flexWrap: "nowrap" }}><Button size="sm" className="nowrap" disabled={!sheetCtl.ready} onClick={() => sheetCtl.open(e)}>Fiche</Button><Button size="sm" className="nowrap" onClick={() => setSel(e)}>Contrat</Button>{canWrite && <Button size="sm" className="nowrap" onClick={() => setIdentity(e.id)}>Identité</Button>}{canWrite && <Button size="sm" variant="danger" className="nowrap" onClick={() => askDelete(e)}>Supprimer</Button>}</div></td></tr>
+                  <td><div className="row" style={{ flexWrap: "nowrap" }}><Button size="sm" className="nowrap" disabled={!sheetCtl.ready} onClick={() => sheetCtl.open(e)}>Fiche</Button><Button size="sm" className="nowrap" onClick={() => setSel(e)}>Contrat</Button>{canWrite && <Button size="sm" className="nowrap" onClick={() => setIdentity(e.id)}>Identité</Button>}{canWrite && <Button size="sm" variant="danger" className="nowrap" onClick={() => askDelete(e)}>Archiver ou supprimer</Button>}</div></td></tr>
               ))}</tbody>
             </table></div>
           )}
         </Card>
       )}
       {canWrite && deleted.length > 0 && (
-        <Card title={`Collaborateurs supprimés (${deleted.length})`} eyebrow="Retirés des prochaines planifications ; leurs affectations et leur historique sont conservés">
+        <Card title={`Collaborateurs archivés (${deleted.length})`} eyebrow="Plus proposés pour les nouvelles affectations ; leurs anciens plannings et leur historique sont conservés">
           <ul className="stack" style={{ listStyle: "none", padding: 0, margin: 0 }} data-testid="deleted-employees">{deleted.map((d) => (
-            <li key={d.id} className="row spread"><span><strong>{d.name}</strong> <span className="faint">— supprimé le {(d.removed_on ?? d.deleted_at.slice(0, 10)).split("-").reverse().join("/")}</span></span><Button size="sm" onClick={() => restore(d)}>Réintégrer</Button></li>))}</ul>
+            <li key={d.id} className="row spread"><span><strong>{d.name}</strong> <span className="faint">— archivé le {(d.removed_on ?? d.deleted_at.slice(0, 10)).split("-").reverse().join("/")}</span></span><Button size="sm" onClick={() => restore(d)}>Réintégrer</Button></li>))}</ul>
         </Card>
       )}
       {sheetCtl.element}
@@ -105,10 +106,23 @@ export default function Employees() {
       {adding && <EmployeeAddModal open capLabel={sheetCtl.cap.data?.label ?? null} onClose={() => setAdding(false)} onAdded={(msg, created) => { setAdding(false); toast.push(msg, "ok"); refreshAll(); if (created && canPlan) setAdded({ kind: "employee", ...created }); }} />}
       <IntegrationModal added={added} onClose={() => setAdded(null)} />
       <EmployeeIdentityModal employeeId={identity} onClose={() => setIdentity(null)} onSaved={() => { setIdentity(null); toast.push("Identité enregistrée.", "ok"); refreshAll(); }} />
-      <Modal open={!!del} onClose={() => !busy && setDel(null)} title={`Êtes-vous sûr de vouloir supprimer le collaborateur ${del?.name ?? ""} ?`} variant="confirm" hideClose>
-        <div className="stack">
-          {preview && preview.upcoming.length > 0 && <p className="help" data-testid="delete-upcoming">Ses affectations déjà planifiées restent dans les plannings existants (historique conservé) ; aucun nouveau shift ne lui sera attribué : {preview.upcoming.map((u) => `${u.period} (${u.assignments})`).join(", ")}.</p>}
-          <div className="row modal-actions"><Button onClick={() => setDel(null)} disabled={busy}>Annuler</Button><Button variant="danger" onClick={confirmDelete} disabled={busy} aria-busy={busy}>Supprimer</Button></div>
+      <Modal open={!!del} onClose={() => !busy && setDel(null)} variant="confirm" hideClose
+        title={!preview ? `${del?.name ?? ""} : vérification de son historique…` : preview.has_history ? `Archiver ${del?.name ?? ""} ?` : sure ? `Supprimer définitivement ${del?.name ?? ""} ?` : `Supprimer ${del?.name ?? ""} ?`}>
+        <div className="stack" data-testid="employee-remove">
+          {!preview && <div className="skeleton" style={{ height: "3rem" }} aria-hidden="true" />}
+          {preview?.has_history && <>
+            <p>{del?.name} figure dans l&apos;historique ({[preview.assignments && `${preview.assignments} affectation(s)`, preview.versions && `${preview.versions} version(s)`, preview.archives && `${preview.archives} archive(s)`, preview.time_entries && `${preview.time_entries} heure(s) réelle(s)`, preview.requests && `${preview.requests} demande(s)`].filter(Boolean).join(", ")}) : il sera <strong>archivé</strong>, jamais effacé. Il ne sera plus proposé pour les nouvelles affectations ; ses anciens plannings restent intacts, et vous pourrez le réintégrer.</p>
+            {preview.upcoming.length > 0 && <p className="help" data-testid="delete-upcoming">Affectations déjà planifiées, conservées et à réattribuer : {preview.upcoming.map((u) => `${u.period} (${u.assignments})`).join(", ")}.</p>}
+            <div className="row modal-actions"><Button onClick={() => setDel(null)} disabled={busy}>Annuler</Button><Button variant="danger" onClick={() => confirmDelete(false)} disabled={busy} aria-busy={busy}>Archiver</Button></div>
+          </>}
+          {preview && !preview.has_history && !sure && <>
+            <p>{del?.name} n&apos;apparaît dans aucun planning ni aucun historique : sa fiche peut être supprimée définitivement.</p>
+            <div className="row modal-actions"><Button onClick={() => setDel(null)} disabled={busy}>Annuler</Button><Button onClick={() => confirmDelete(false)} disabled={busy}>Archiver plutôt</Button><Button variant="danger" onClick={() => setSure(true)} disabled={busy}>Supprimer définitivement…</Button></div>
+          </>}
+          {preview && !preview.has_history && sure && <>
+            <Callout kind="bad" title="Seconde confirmation">La fiche de {del?.name}, ses contrats, disponibilités et paramètres seront effacés. Cette action est irréversible.</Callout>
+            <div className="row modal-actions"><Button onClick={() => setSure(false)} disabled={busy}>Revenir</Button><Button variant="danger" onClick={() => confirmDelete(true)} disabled={busy} aria-busy={busy}>Oui, supprimer définitivement</Button></div>
+          </>}
         </div>
       </Modal>
       <Modal open={!!sel} onClose={() => setSel(null)} title={`Contrat — ${sel?.name ?? ""}`} description="Laissez vide ce qui n'est pas connu : aucune valeur n'est supposée.">

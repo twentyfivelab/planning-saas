@@ -40,6 +40,24 @@ export const PRIORITY_LABEL: Record<number, string> = { 1: "Basse", 2: "Modéré
 export const SKILL_CATEGORY: Record<string, string> = { competence: "Compétence", formation: "Formation", langue: "Langue", certification: "Certification", qualification: "Qualification" };
 export const RELATION_SCOPE: Record<string, string> = { site_day: "même jour, même site", day: "même jour, tous sites", overlap: "horaires qui se chevauchent, tous sites" };
 export const RELATION_LABEL: Record<string, string> = { opposite_shifts: "Horaires opposés", avoid_together: "À séparer", work_together: "Binôme", mentor: "Tuteur présent" };
+/** Règles entre deux collaborateurs, telles que le manager les formule. Chacune détermine précisément la règle appliquée :
+ *  « shifts différents » n'interdit PAS un chevauchement (6 h–15 h et 12 h–21 h sont des shifts différents qui se chevauchent 3 h). */
+export const PAIR_RULES: { id: string; kind: string; scope: string; label: string; help: string; strictable: boolean }[] = [
+  { id: "shifts_diff", kind: "opposite_shifts", scope: "site_day", label: "Travailler sur des shifts différents", strictable: true,
+    help: "S'ils travaillent le même jour, jamais sur le même moment de la journée (ex. l'un le matin, l'autre l'après-midi). Leurs horaires peuvent se chevaucher." },
+  { id: "no_overlap", kind: "avoid_together", scope: "overlap", label: "Ne pas avoir d'horaires qui se chevauchent", strictable: true,
+    help: "Leurs horaires ne se croisent jamais, sur tous les sites (6 h–15 h et 12 h–21 h sont interdits ensemble : 3 h de chevauchement)." },
+  { id: "not_same_day", kind: "avoid_together", scope: "day", label: "Ne pas travailler le même jour", strictable: true,
+    help: "Jamais planifiés le même jour, quels que soient les sites et les horaires." },
+  { id: "not_same_site_day", kind: "avoid_together", scope: "site_day", label: "Ne pas être sur le même site le même jour", strictable: true,
+    help: "Même jour possible, mais jamais sur le même site." },
+  { id: "pair", kind: "work_together", scope: "site_day", label: "Binôme (travailler ensemble)", strictable: false, help: "Préférence : présents ensemble sur le même site." },
+  { id: "mentor", kind: "mentor", scope: "site_day", label: "Tuteur présent", strictable: true, help: "Le tuteur est présent avec lui (portée ci-dessous)." },
+];
+export function pairRuleOf(kind: string, scope?: string | null) {
+  return PAIR_RULES.find((r) => r.kind === kind && (r.kind === "mentor" || r.kind === "work_together" || r.scope === (scope ?? "site_day")));
+}
+
 /** Portée du tuteur et du binôme (même site) : simple chevauchement ≠ présence pendant toute la plage du shift accompagné. */
 export const PRESENCE_SCOPE: Record<string, string> = {
   site_day: "même jour, même site",

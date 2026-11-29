@@ -79,41 +79,27 @@ test("planning individuel depuis le planning général : mois consulté, détail
   expect(name.length).toBeGreaterThan(0);
 });
 
-test("rappel « À régulariser » : double affectation confirmée, rappel persistant, traitement du shift initial, disparition", async ({ page }) => {
+test("deuxième shift le même jour : jamais de double affectation, même forcée — « Déplacer » ou annuler", async ({ page }) => {
   const token = await csrf(page);
   const rows = (await j(page, `/periods/${novId}/schedule`)).assignments as Row[];
   const emps = (await j(page, "/employees")) as Emp[];
-  const used: Record<string, number> = {};
-  for (const a of rows) used[a.employee_id] = (used[a.employee_id] ?? 0) + a.effective_minutes;
-  // un shift A et un collaborateur déjà affecté AILLEURS le même jour, autorisé sur la marque de A et avec de la marge sous le plafond
+  // un shift A et un collaborateur déjà affecté AILLEURS le même jour, autorisé sur la marque de A
   let pick: { a: Row; holder: Row } | null = null;
   for (const a of rows.filter((x) => !x.locked && x.day >= "2026-11-10")) {
-    const holder = rows.find((x) => x.day === a.day && x.employee_id !== a.employee_id && !x.locked && used[x.employee_id] + a.effective_minutes <= 176 * 60
+    const holder = rows.find((x) => x.day === a.day && x.employee_id !== a.employee_id && !x.locked
       && Object.keys(a.allocations).every((b) => b in (emps.find((e) => e.id === x.employee_id)?.brands ?? {})));
     if (holder) { pick = { a, holder }; break; }
   }
-  expect(pick, "un cas de double affectation disponible").toBeTruthy();
+  expect(pick, "un collaborateur déjà affecté ce jour-là").toBeTruthy();
   const { a, holder } = pick!;
   const r = await page.request.post(`${API}/periods/${novId}/manual-assign`, { headers: { "X-CSRF-Token": token }, data: { employee_id: holder.employee_id, shift_id: a.shift_id, force: true, reason: "essai e2e" } });
-  expect(r.status(), await r.text()).toBe(200);
-  await page.goto("/planning"); await page.waitForLoadState("networkidle");
-  const panel = page.getByTestId("regularizations");
-  const note = panel.getByTestId("regularization").filter({ hasText: holder.employee });
-  await expect(note).toBeVisible();
-  await expect(note).toContainText("Nouvelle affectation :");
-  await expect(note).toContainText(`Affectation initiale à traiter`);
-  await expect(note).toContainText(`${holder.start.slice(0, 2)} h`);
-  await page.reload(); await page.waitForLoadState("networkidle"); // persiste après actualisation
-  await expect(note).toBeVisible();
-  await note.getByRole("button", { name: "Voir le shift initial" }).click();
-  await expect(page.getByRole("dialog").filter({ hasText: holder.employee }).first()).toBeVisible();
-  await page.keyboard.press("Escape");
-  await note.getByRole("button", { name: "Retirer l'affectation" }).click();
-  const confirm = page.getByRole("dialog", { name: "Retirer ce shift ?" });
-  await confirm.getByRole("button", { name: "Retirer le shift" }).click();
-  await expect(note).toBeHidden(); // disparaît après enregistrement réussi
-  const after = await j(page, `/periods/${novId}/schedule`);
-  expect((after.uncovered as { shift_id: string }[]).some((u) => u.shift_id === holder.shift_id)).toBe(true); // besoin conservé dans la couverture
+  expect(r.status()).toBe(409);
+  const d = (await r.json()).detail;
+  expect(d.code).toBe("needs_move");
+  expect(d.move.shift_id).toBe(holder.shift_id); // l'affectation initiale est identifiée
+  const after = (await j(page, `/periods/${novId}/schedule`)).assignments as Row[];
+  expect(after.filter((x) => x.employee_id === holder.employee_id && x.day === a.day)).toHaveLength(1); // rien n'a changé
+  expect(after.find((x) => x.shift_id === a.shift_id)!.employee_id).toBe(a.employee_id);
 });
 
 test("planning individuel : transfert groupé de plusieurs shifts, une seule confirmation, tout ou rien", async ({ page }) => {

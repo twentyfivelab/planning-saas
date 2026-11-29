@@ -126,7 +126,7 @@ def test_time_preference_change_is_flagged_and_reoptimization_follows_it(t):
     e = t["emps"]["abdu"]
     body = {k: e[k] for k in ("code", "name", "brands", "allocation_weight", "active", "max_days_count", "max_days_period", "sunday_quota", "sunday_mode")}
     assert run(t)["status"] == "termine"
-    assert p.put(f"/employees/{e['id']}", json={**body, "time_pref": "soir", "time_pref_strict": False}).status_code == 200
+    assert p.put(f"/employees/{e['id']}", json={**body, "time_pref": "apres_midi", "time_pref_strict": False}).status_code == 200  # début 12 h–13 h 59
     assert not [s for s in p.get(f"/periods/{t['pid']}/compatibility").json()["soft"] if s["employee"] == "Abdu"]  # le planning garde ses paramètres
     soft = p.get(f"/periods/{t['pid']}/compatibility?params=current").json()["soft"]  # ce que donneraient les paramètres actuels
     n0 = len([s for s in soft if s["employee"] == "Abdu"])
@@ -137,7 +137,7 @@ def test_time_preference_change_is_flagged_and_reoptimization_follows_it(t):
     n1 = len([s for s in p.get(f"/periods/{t['pid']}/compatibility").json()["soft"] if s["employee"] == "Abdu"])
     assert n1 <= n0
     mine = [a for a in sched(t) if a["employee"] == "Abdu" and a["site"] in ("GVA3", "GVA9", "Pilar")]
-    assert mine and sum(1 for a in mine if a["start"] >= "12:00:00") >= len(mine) * 0.8  # « soir » privilégié
+    assert mine and sum(1 for a in mine if "12:00:00" <= a["start"] < "14:00:00") >= len(mine) * 0.8  # « après-midi » privilégié
     assert p.put(f"/employees/{e['id']}", json={**body, "time_pref": None, "time_pref_strict": False}).status_code == 200
 
 

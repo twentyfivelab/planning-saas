@@ -4,6 +4,8 @@ import secrets
 import uuid
 from datetime import date
 
+from sqlalchemy import select
+
 from . import models as m
 from .config import settings
 from .db import tenant_session
@@ -68,7 +70,13 @@ def seed(tenant_name: str = "Démo Retail Genève", domain: str = "demo.example"
                          stagger=x.stagger_group)
                 seen[key] = r
             r["days"].add(x.day.weekday())
+        brand_rows = {b.code: b for b in db.scalars(select(m.Brand).where(m.Brand.tenant_id == tid))}
         for r in seen.values():
+            if len(r["alloc"]) == 2:  # animation commune (Nuxe et Cellcosmet) : co-branding mémorisé dans la fiche des deux marques, 50 % chacune
+                main, other = sorted(r["alloc"], key=lambda k: (len(k), k))  # ordre JSONB : répartition des minutes identique
+                for me, partner in ((main, other), (other, main)):
+                    brand_rows[me].cobranding = [{"from": "2000-01-01", "partner": partner, "share": 50}]
+                r["alloc"] = {main: 1}
             db.add(m.StaffingRequirement(
                 tenant_id=tid, code=r["code"], template_id=tpl[r["template"]].id, site_code=r["site"],
                 allocations=r["alloc"], weekdays=sorted(r["days"]), mandatory=r["mandatory"],

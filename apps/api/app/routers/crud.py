@@ -83,16 +83,19 @@ class EmployeeIn(S):
     # fiche collaborateur : null = « pas de préférence »
     max_days_count: Optional[int] = Field(None, ge=1, le=31)
     max_days_period: Optional[Literal["week", "month"]] = None
-    time_pref: Optional[Literal["matin", "middle", "soir"]] = None
+    time_pref: Optional[Literal["matin", "middle", "apres_midi", "soir"]] = None
     time_pref_strict: bool = False
     sunday_quota: Optional[int] = Field(None, ge=0, le=5)
     sunday_mode: Literal["max", "exact"] = "max"
     # jours travaillés par mois : null = « pas de préférence » (le plafond mensuel d'heures reste appliqué)
     min_days_month: Optional[int] = Field(None, ge=1, le=31)
     max_days_month: Optional[int] = Field(None, ge=1, le=31)
+    min_days_week: Optional[int] = Field(None, ge=1, le=7)  # null = « pas de préférence »
 
     @model_validator(mode="after")
     def _rules(self):
+        if self.min_days_week is not None and self.max_days_period == "week" and self.max_days_count is not None and self.min_days_week > self.max_days_count:
+            raise ValueError(f"le minimum ({self.min_days_week} jours par semaine) dépasse le maximum ({self.max_days_count} jours par semaine)")
         if self.min_days_month is not None and self.max_days_month is not None and self.min_days_month > self.max_days_month:
             raise ValueError(f"le minimum ({self.min_days_month} jours) dépasse le maximum ({self.max_days_month} jours)")
         if (self.max_days_count is None) != (self.max_days_period is None):
@@ -283,8 +286,8 @@ class RelationshipIn(S):
         if self.scope not in allowed:
             raise ValueError("portée non prévue pour ce type de relation : « à séparer » (même jour, même site / même jour, tous sites / horaires "
                              "qui se chevauchent) ; « tuteur » et « binôme » (même jour, même site / horaires qui se chevauchent / toute la plage du shift)")
-        if self.strict and self.kind not in ("avoid_together", "mentor"):
-            raise ValueError("seules les relations « à séparer » et « tuteur » peuvent être strictes")
+        if self.strict and self.kind not in ("avoid_together", "mentor", "opposite_shifts"):
+            raise ValueError("seules les relations « shifts différents », « à séparer » et « tuteur » peuvent être obligatoires")
         return self
 
 

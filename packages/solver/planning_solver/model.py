@@ -103,7 +103,8 @@ class Employee:
     preferred_times: Set[Tuple[time, time]] = field(default_factory=set)
     preferred_tags: Set[str] = field(default_factory=set)
     preference_strength: int = 1
-    opposite_of: Optional[str] = None  # préférence familiale
+    opposite_of: Optional[str] = None  # « shifts différents » : jamais sur le même moment de la journée s'ils travaillent le même jour
+    opposite_strict: bool = False  # True : règle obligatoire ; False : préférence (pénalisée)
     prior_consecutive_days: int = 0
     excluded: bool = False  # hors de l'effectif du mois : aucun shift (fiche et autres mois inchangés)
     # --- paramètres de la fiche collaborateur ---
@@ -121,6 +122,7 @@ class Employee:
     legal_weekly_max_minutes: Optional[int] = None  # plafond hebdomadaire du régime applicable (référentiel juridique) ; None = règle non activée
     # jours travaillés par mois civil (une journée compte une fois, même avec plusieurs affectations) ; None = pas de préférence
     min_days_month: Optional[int] = None  # limite dure, comme le maximum ; impossible -> calcul bloqué avec la raison
+    min_days_week: Optional[int] = None  # limite dure sur les semaines complètes de la période, dans la limite des jours possibles
     max_days_month: Optional[int] = None  # limite dure
     left_on: Optional[date] = None  # retiré de l'équipe (suppression) à partir de cette date : plus aucun shift, l'historique antérieur reste
     # absences partielles : (jour, début, fin) ; seuls les shifts qui chevauchent ce créneau sont impossibles, le reste du jour reste ouvert
@@ -297,8 +299,9 @@ class SolverResult:
 
 
 # ---- préférence horaire : catégories selon l'heure de début ----
-CATEGORIES = ("matin", "middle", "soir")
-CATEGORY_LABEL = {"matin": "Matin", "middle": "Middle shift", "soir": "Soir"}
+CATEGORIES = ("matin", "middle", "apres_midi", "soir")
+CATEGORY_LABEL = {"matin": "Matin", "middle": "Intermédiaire", "apres_midi": "Après-midi", "soir": "Soir"}
+LATE_CATEGORIES = ("apres_midi", "soir")  # alternance : passer d'un horaire tardif à un horaire du matin le lendemain (ou l'inverse)
 MONTHS_FR = ("janvier", "février", "mars", "avril", "mai", "juin", "juillet", "août", "septembre", "octobre", "novembre", "décembre")
 
 
@@ -313,9 +316,10 @@ def fmt_minutes(m: int) -> str:
 
 
 def time_category(start: time) -> str:
-    """Matin : début avant 9 h (6 h, 7 h, 8 h) ; middle : 9 h à 11 h 59 (10 h, 11 h) ; soir : à partir de 12 h."""
+    """Matin : début avant 9 h (6 h, 7 h, 8 h) ; intermédiaire : 9 h à 11 h 59 (10 h, 11 h) ; après-midi : 12 h à 13 h 59 (12 h, 12 h 30) ;
+    soir : à partir de 14 h."""
     h = start.hour + start.minute / 60
-    return "matin" if h < 9 else ("middle" if h < 12 else "soir")
+    return "matin" if h < 9 else ("middle" if h < 12 else ("apres_midi" if h < 14 else "soir"))
 
 
 def site_start_times(inp: "SolverInput") -> Dict[str, List[time]]:

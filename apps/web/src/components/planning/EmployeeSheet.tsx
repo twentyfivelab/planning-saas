@@ -70,7 +70,7 @@ export function EmployeeSheet({ emp, all, summary, periodDays, period, monthLabe
   useEffect(() => {
     if (!emp) return;
     const init: FicheDraft = { max_days_count: emp.max_days_count, max_days_period: emp.max_days_period, time_pref: emp.time_pref, time_pref_strict: emp.time_pref_strict, sunday_quota: emp.sunday_quota, sunday_mode: emp.sunday_mode, brands: emp.brands ?? {},
-      min_days_month: emp.min_days_month ?? null, max_days_month: emp.max_days_month ?? null };
+      min_days_month: emp.min_days_month ?? null, max_days_month: emp.max_days_month ?? null, min_days_week: emp.min_days_week ?? null };
     saved.current = JSON.stringify(init); setD(init); setStatus("idle"); setDatesStatus("idle"); setAvail(null); setImpact([]); setExcStatus("idle"); setSaveErr(""); setDexcStatus("idle");
     setExc(monthExc ?? null); setDexc(daysExc ?? null);
     api<Availability>(`/employees/${emp.id}/availability`).then(setAvail).catch(() => setAvail({ dates: [], weekdays: [], leaves: [] }));
@@ -85,7 +85,7 @@ export function EmployeeSheet({ emp, all, summary, periodDays, period, monthLabe
     clearTimeout(timer.current);
     timer.current = setTimeout(async () => {
       setStatus("saving");
-      const perm = (x: FicheDraft) => JSON.stringify([x.brands, x.time_pref, x.time_pref_strict, x.max_days_count, x.max_days_period, x.min_days_month ?? null, x.max_days_month ?? null]);
+      const perm = (x: FicheDraft) => JSON.stringify([x.brands, x.time_pref, x.time_pref_strict, x.max_days_count, x.max_days_period, x.min_days_month ?? null, x.max_days_month ?? null, x.min_days_week ?? null]);
       const permanentChanged = (() => { try { return perm(JSON.parse(saved.current)) !== perm(d); } catch { return false; } })();
       const r = await onSave(emp, d);
       const ok = r === true;
@@ -210,14 +210,19 @@ export function EmployeeSheet({ emp, all, summary, periodDays, period, monthLabe
         </fieldset>
 
         <fieldset className="sheet-section">
-          <legend className="h2">Nombre maximum de jours par semaine</legend>
+          <legend className="h2">Jours par semaine</legend>
+          <Field label="Minimum par semaine" help="Semaines complètes du mois, dans la limite des jours où il peut travailler (congés, indisponibilités).">{(p) => (
+            <Select {...p} value={d.min_days_week == null ? NO_PREF : String(d.min_days_week)} onChange={(e) => set({ min_days_week: parseNum(e.target.value) })} style={{ maxWidth: "14rem" }}>
+              <option value={NO_PREF}>Pas de préférence</option>
+              {[1, 2, 3, 4, 5, 6, 7].map((n) => <option key={n} value={n}>{n}</option>)}
+            </Select>)}</Field>
           {exc && monthLabel && (
             <div role="radiogroup" aria-label="Portée du nombre maximum de jours par semaine" className="radio-col" style={{ marginBottom: "var(--sp-2)" }}>
               <label className="row"><input type="radio" name="mdscope" checked={!exc.set} onChange={() => changeExc({ set: false, count: null, period: null })} /> Valeur habituelle <span className="faint">— tous les mois</span></label>
               <label className="row"><input type="radio" name="mdscope" checked={exc.set} onChange={() => changeExc({ set: true, count: d.max_days_period === "week" ? d.max_days_count : null, period: d.max_days_period === "week" ? "week" : null })} /> Exception pour {monthLabel} <span className="faint">— les autres mois ne changent pas</span></label>
             </div>
           )}
-          <Field label={exc?.set ? `Jours par semaine (${monthLabel})` : "Jours par semaine"}>{(p) => (
+          <Field label={exc?.set ? `Maximum par semaine (${monthLabel})` : "Maximum par semaine"}>{(p) => (
             <Select {...p} value={exc?.set ? (exc.count === null ? NO_PREF : String(exc.count)) : (d.max_days_count === null || d.max_days_period !== "week" ? NO_PREF : String(d.max_days_count))}
               onChange={(e) => { const n = parseNum(e.target.value); if (exc?.set) changeExc({ set: true, count: n, period: n === null ? null : "week" }); else set({ max_days_count: n, max_days_period: n === null ? null : "week" }); }} style={{ maxWidth: "14rem" }}>
               <option value={NO_PREF}>Pas de préférence</option>

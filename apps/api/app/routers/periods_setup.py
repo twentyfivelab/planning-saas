@@ -9,6 +9,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import delete, func, select
 
+from .. import cobranding
 from .. import models as m
 from ..deps import Ctx, audit, get_or_404, require
 from ..rbac import has_permission
@@ -242,8 +243,10 @@ def period_brands(pid: str, ctx: Ctx = Depends(require("planning.read"))):
     sched = brand_schedules(ctx.db)
     sites = {s.code: s.name for s in ctx.db.scalars(select(m.Site))}
     out = []
+    every = {b.code: b for b in ctx.db.scalars(select(m.Brand))}
     for b in ctx.db.scalars(select(m.Brand).order_by(m.Brand.group_code.nulls_last(), m.Brand.name)):
         archived = bool(b.archived_from and b.archived_from <= first)
+        co = cobranding.active(b, first)
         n = need.get(b.code, {"mandatory_minutes": 0, "optional_minutes": 0, "shifts": 0, "days": set(), "sites": set()})
         bud = budgets.get(b.code)
         out.append({"code": b.code, "name": b.name, "group_code": b.group_code, "archived": archived, "base_minutes": b.base_budget_minutes,
@@ -253,6 +256,7 @@ def period_brands(pid: str, ctx: Ctx = Depends(require("planning.read"))):
                     "need_mandatory_minutes": n["mandatory_minutes"], "need_optional_minutes": n["optional_minutes"], "shifts": n["shifts"],
                     "animation_days": len(n["days"]), "sites": [{"code": c, "name": sites.get(c, c)} for c in sorted(n["sites"])],
                     "schedules": [f"{x['start'][:5]}–{x['end'][:5]}" for x in sched.get(b.code, [])],
+                    "cobranding": {"partner": co[0], "partner_name": every[co[0]].name if co[0] in every else co[0], "share": co[1]} if co else None,
                     "checks": _budget_check(bud.target_minutes if bud else None, n, bud.strict if bud else True) if not archived else []})
     return out
 
@@ -360,6 +364,15 @@ def readiness(pid: str, ctx: Ctx = Depends(require("planning.read"))):
         issues += [{**c, "text": f"{b['name']} : {c['text']}"} for c in b["checks"]]
         if b["shifts"] and not any(b["code"] in e.brands for e in included):
             issues.append({"level": "warning", "text": f"{b['name']} : aucun collaborateur retenu n'est autorisé sur cette marque."})
+    pairs = []  # co-branding du mois : affiché dans le récapitulatif, avec les personnes pouvant tenir les shifts communs
+    for b in active_brands:
+        co = b.get("cobranding")
+        if co and b["code"] < co["partner"]:
+            n = sum(1 for e in included if b["code"] in e.brands and co["partner"] in e.brands)
+            shared = sum(1 for s in inp.slots if {b["code"], co["partner"]} <= set(s.allocations))
+            pairs.append({"brands": [b["name"], co["partner_name"]], "shares": [co["share"], 100 - co["share"]], "shifts": shared, "authorized_both": n})
+            if shared and not n:
+                issues.append({"level": "warning", "text": f"Co-branding {b['name']} + {co['partner_name']} : aucun collaborateur retenu n'est autorisé pour les deux marques ({shared} shifts communs)."})
     for e in included:
         if not any(x["code"] in e.brands for x in active_brands):
             issues.append({"level": "warning", "text": f"{e.name} n'est autorisé·e sur aucune marque active ce mois-ci."})
@@ -390,7 +403,7 @@ def readiness(pid: str, ctx: Ctx = Depends(require("planning.read"))):
     return {"period": {**serialize(p), **st}, "days": len(days), "sundays": len(sundays), "saturdays": sum(1 for d in days if d.weekday() == 5),
             "employees": {"included": len(included), "excluded": [x["name"] for x in ros if x["state"] == "excluded"],
                           "contract_ended": [x["name"] for x in ros if x["state"] == "contract_ended"], "inactive": [x["name"] for x in ros if x["state"] == "inactive"]},
-            "brands": {"active": [b["name"] for b in active_brands], "inactive": [b["name"] for b in brands if not b["active"]]},
+            "brands": {"active": [b["name"] for b in active_brands], "inactive": [b["name"] for b in brands if not b["active"]]}, "cobranding": pairs,
             "sites": {"active": [s["name"] for s in sites if s["active"]], "inactive": [s["name"] for s in sites if not s["active"]]},
             "budget_minutes": sum(b["budget_minutes"] or 0 for b in active_brands), "shifts": len(inp.slots), "mandatory_shifts": sum(1 for s in inp.slots if s.mandatory),
             "effective_minutes": sum(s.effective_minutes for s in inp.slots), "sunday_shifts": sun_total, "sundays_reserved": reserved,

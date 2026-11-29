@@ -77,11 +77,13 @@ def test_marque_saisie_manuelle_suivi_de_couverture(t):
     assert (cov["covered"], cov["remaining"], cov["covered_minutes"], cov["remaining_minutes"]) == (1, 3, 360, 3 * 360)
     emp_item = next(i for i in o.get(f"/periods/{dec}/integrations").json()["items"] if i["kind"] == "employee")
     assert emp_item["assigned"] == 1 and "quota" not in emp_item  # jamais de quota inventé pour un collaborateur
-    # conflit : un shift affecté en conflit n'est pas compté comme couvert (même collaborateur deux fois le même jour, dérogation tracée)
+    # conflit : un shift affecté en conflit n'est pas compté comme couvert (marque non autorisée imposée par dérogation, tracée ;
+    # deux shifts le même jour, eux, ne sont plus jamais enregistrés)
     pl2 = o.post(f"/periods/{dec}/integrations/{iid}/place", json={"slot_key": cov["items"][0]["slot_key"]}).json()
     day = cov["items"][0]["day"]
-    busy = next(x for x in o.get(f"/periods/{dec}/schedule").json()["assignments"] if x["day"] == day)
-    f = o.post(f"/periods/{dec}/manual-assign", json={"employee_id": busy["employee_id"], "shift_id": pl2["shift_id"], "force": True, "reason": "test conflit"})
+    working = {x["employee_id"] for x in o.get(f"/periods/{dec}/schedule").json()["assignments"] if x["day"] == day}
+    free = next(e for e in t["emps"].values() if e["id"] not in working)  # autorisé pour Alpha seulement
+    f = o.post(f"/periods/{dec}/manual-assign", json={"employee_id": free["id"], "shift_id": pl2["shift_id"], "force": True, "reason": "test conflit"})
     assert f.status_code == 200, f.text
     cov = o.get(f"/periods/{dec}/integrations").json()["items"][0]["coverage"]
     assert cov["conflict"] == 1 and cov["covered"] == 1 and cov["assigned"] == 2 and cov["complete"] is False
@@ -221,11 +223,13 @@ def test_notifications_de_couverture_aux_seuls_changements_d_etat(t):
     for k, x in enumerate(c["items"]):
         assert o.post(f"/periods/{dec}/manual-assign", json={"employee_id": (dan, eve)[k % 2]["id"], "shift_id": x["shift_id"]}).status_code == 200
     assert [x["kind"] for x in notes(o)][0] == "coverage_complete" and len(notes(o)) == 3
-    # conflit : un collaborateur déjà occupé ce jour-là sur un shift Nuxe -> jamais « couvert »
+    # conflit : un collaborateur non autorisé pour Nuxe imposé par dérogation sur un shift Nuxe -> jamais « couvert »
     day = c["items"][0]["day"]
-    busy = next(a for a in o.get(f"/periods/{dec}/schedule").json()["assignments"] if a["day"] == day and "Alpha" in a["allocations"])
-    nx = next(a for a in o.get(f"/periods/{dec}/schedule").json()["assignments"] if a["day"] == day and "Nuxe" in a["allocations"])
-    assert o.post(f"/periods/{dec}/manual-assign", json={"employee_id": busy["employee_id"], "shift_id": nx["shift_id"], "force": True, "reason": "test"}).status_code == 200
+    rows_day = [a for a in o.get(f"/periods/{dec}/schedule").json()["assignments"] if a["day"] == day]
+    free = next(e for e in t["emps"].values() if e["id"] not in {a["employee_id"] for a in rows_day})
+    nx = next(a for a in rows_day if "Nuxe" in a["allocations"])
+    r = o.post(f"/periods/{dec}/manual-assign", json={"employee_id": free["id"], "shift_id": nx["shift_id"], "force": True, "reason": "test"})
+    assert r.status_code == 200, r.text
     c = cov()
     assert c["complete"] is False and c["conflict"] == 1
     n = notes(o)

@@ -109,16 +109,17 @@ def two_time_site():
 def test_time_categories_follow_start_time_and_single_schedule_sites_are_neutral():
     assert [time_category(time(h)) for h in (6, 7, 8)] == ["matin"] * 3
     assert [time_category(time(h)) for h in (9, 10, 11)] == ["middle"] * 3
-    assert time_category(time(12)) == "soir" and time_category(time(12, 30)) == "soir"
+    assert time_category(time(12)) == "apres_midi" and time_category(time(12, 30)) == "apres_midi" and time_category(time(13, 59)) == "apres_midi"
+    assert time_category(time(14)) == "soir" and time_category(time(17)) == "soir"  # 4 catégories : matin, intermédiaire, après-midi, soir
     inp = SolverInput(*NOV, [slot("a", date(2026, 11, 3), time(9), time(18), site="CAILLER")] + two_time_site(), [], [])
     starts = site_start_times(inp)
     assert slot_category(inp.slots[0], starts) is None  # un seul horaire : neutre
-    assert slot_category(inp.slots[1], starts) == "matin" and slot_category(inp.slots[2], starts) == "soir"
+    assert slot_category(inp.slots[1], starts) == "matin" and slot_category(inp.slots[2], starts) == "apres_midi"
 
 
 def test_strict_time_preference_is_a_hard_constraint():
     s = two_time_site()
-    soir = emp("e", time_pref="soir", time_pref_strict=True)
+    soir = emp("e", time_pref="apres_midi", time_pref_strict=True)
     res = run(s, [soir])
     assert [a.slot_id for a in res.assignments] == ["soir"] and res.uncovered_slots == ["matin"]
     issue = next(i for i in res.diagnostics if i.code == "NO_CANDIDATE")
@@ -128,12 +129,12 @@ def test_strict_time_preference_is_a_hard_constraint():
 
 def test_strict_preference_does_not_block_single_schedule_sites():
     s = [slot("c", date(2026, 11, 3), time(9), time(18), site="CAILLER")]
-    assert run(s, [emp("e", time_pref="soir", time_pref_strict=True)]).assignments
+    assert run(s, [emp("e", time_pref="apres_midi", time_pref_strict=True)]).assignments
 
 
 def test_soft_time_preference_steers_assignment_but_never_blocks_coverage():
     s = two_time_site()
-    a, b = emp("a", time_pref="matin"), emp("b", time_pref="soir")
+    a, b = emp("a", time_pref="matin"), emp("b", time_pref="apres_midi")
     res = run(s, [a, b])
     assert {x.slot_id: x.employee_id for x in res.assignments} == {"matin": "a", "soir": "b"}
     # un seul collaborateur « matin » (souple) : il couvre aussi le soir plutôt que de laisser un trou
@@ -144,7 +145,7 @@ def test_soft_time_preference_steers_assignment_but_never_blocks_coverage():
 def test_strict_never_sacrificed_for_soft_preference_validator_agrees():
     from planning_solver.model import Assignment
     s = two_time_site()
-    inp = SolverInput(*NOV, s, [emp("e", time_pref="soir", time_pref_strict=True)], [])
+    inp = SolverInput(*NOV, s, [emp("e", time_pref="apres_midi", time_pref_strict=True)], [])
     bad = Assignment("matin", "e", date(2026, 11, 3), time(6), time(15), 540, 60, 480, {"B": 480})
     assert any(v.startswith("TIME_PREF_STRICT") for v in validate(inp, [bad]))
 

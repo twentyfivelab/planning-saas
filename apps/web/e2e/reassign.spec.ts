@@ -15,7 +15,7 @@ async function schedule(page: Page): Promise<A[]> {
 const owner = async (page: Page) => (await schedule(page)).find((a) => a.assignment_id === target.assignment_id)!.employee_id;
 async function force(page: Page, empId: string) {
   const me = await (await page.request.get(`${API}/auth/me`)).json();
-  await page.request.put(`${API}/assignments/${target.assignment_id}`, { data: { employee_id: empId }, headers: { "X-CSRF-Token": me.csrf_token } });
+  await page.request.put(`${API}/assignments/${target.assignment_id}`, { data: { employee_id: empId, force: true }, headers: { "X-CSRF-Token": me.csrf_token } });
 }
 
 test.beforeAll(async ({ browser }) => {
@@ -171,4 +171,36 @@ test("9b. mobile : la modale tient dans l'écran, boutons atteignables, annulati
   await pick(page);
   await d.getByRole("button", { name: "Confirmer le remplacement" }).tap().catch(() => d.getByRole("button", { name: "Confirmer le remplacement" }).click());
   await expect.poll(() => owner(page)).toBe(other.id);
+});
+
+test("9. remplaçant déjà affecté ce jour-là : rien sans choix, « Déplacer » libère son shift (jamais deux affectations)", async ({ page }) => {
+  const all = await schedule(page);
+  const emps = (await (await page.request.get(`${API}/employees`)).json()) as { id: string; name: string; brands: Record<string, string>; deleted_at?: string | null }[];
+  const mine = (id: string) => all.filter((a) => a.employee_id === id);
+  // collègue dont le SEUL obstacle est d'être déjà affecté ce jour-là : repos de 11 h respecté avec la veille et le lendemain, plafond non dépassé
+  const at = (day: string, hm: string, plus = 0) => new Date(`${day}T${hm.slice(0, 5)}:00Z`).getTime() + plus * 86400000;
+  const restOk = (id: string) => mine(id).every((x) => x.day === target.day
+    || (at(x.day, x.end, x.end < x.start ? 1 : 0) + 11 * 3600000 <= at(target.day, target.start)) || (at(target.day, target.end) + 11 * 3600000 <= at(x.day, x.start)));
+  const minutes = (id: string) => mine(id).reduce((t, x) => t + ((x as unknown as { effective_minutes: number }).effective_minutes ?? 0), 0);
+  const busy = emps.find((e) => e.id !== target.employee_id && !e.deleted_at && e.brands["Ploom GVA3"] && mine(e.id).filter((a) => a.day === target.day).length === 1
+    && !(mine(e.id).find((a) => a.day === target.day) as unknown as { locked: boolean }).locked && restOk(e.id) && minutes(e.id) <= 176 * 60);
+  test.skip(!busy, "aucun collègue autorisé déjà affecté ce jour-là");
+  const held = mine(busy!.id).find((a) => a.day === target.day)! as A & { shift_id: string };
+  const H = { "X-CSRF-Token": (await (await page.request.get(`${API}/auth/me`)).json()).csrf_token };
+  try {
+    const sel = await openDay(page); await sel.selectOption(busy!.id);
+    await dialog(page).getByRole("button", { name: "Confirmer le remplacement" }).click();
+    await expect(dialog(page).getByTestId("move-consequence")).toContainText("non couvert");
+    expect(await owner(page)).toBe(target.employee_id); // rien n'est enregistré avant le choix
+    await dialog(page).getByRole("button", { name: `Déplacer ${busy!.name}` }).click();
+    await expect(page.getByText(/maintenant non couvert, à pourvoir/)).toBeVisible();
+    await expect.poll(() => owner(page)).toBe(busy!.id);
+    const after = await schedule(page);
+    expect(after.filter((a) => a.employee_id === busy!.id && a.day === target.day)).toHaveLength(1); // une seule affectation ce jour-là
+    expect(after.some((a) => a.assignment_id === held.assignment_id)).toBe(false); // son ancien shift est libéré, le besoin reste à pourvoir
+  } finally {
+    await force(page, target.employee_id);
+    if (!(await schedule(page)).some((a) => a.employee_id === busy!.id && a.day === target.day))
+      await page.request.post(`${API}/periods/${periodId}/manual-assign`, { headers: H, data: { employee_id: busy!.id, shift_id: held.shift_id, force: true } });
+  }
 });

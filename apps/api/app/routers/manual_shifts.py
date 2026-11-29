@@ -50,11 +50,13 @@ LABELS = {
     "REST_WEEKDAY": "Jour de repos obligatoire du collaborateur",
     "SITE_NOT_ALLOWED": "Site non autorisé pour ce collaborateur",
     "RELATION_AVOID": "Ces deux collaborateurs ne doivent pas travailler ensemble",
+    "RELATION_SAME_SHIFT": "Ces deux collaborateurs doivent travailler sur des shifts différents (pas le même moment de la journée)",
     "MENTOR_MISSING": "Le tuteur obligatoire n'est pas présent comme exigé (même jour, en même temps ou pendant toute la plage du shift)",
     "LEGAL_WEEKLY_MAX": "Durée maximale hebdomadaire du régime applicable dépassée",
     "BREAK_TOO_SHORT": "Pause inférieure au référentiel juridique",
     "MONTHLY_CAP": "Plafond mensuel d'heures dépassé",
     "MIN_DAYS_NOT_MET": "Nombre minimum de jours par mois non atteint",
+    "MIN_DAYS_WEEK": "Nombre minimum de jours par semaine non atteint",
     "EMPLOYEE_REMOVED": "Collaborateur supprimé de l'équipe",
     "UNAVAILABLE_PARTIAL": "Collaborateur absent pendant une partie de ce shift",
     "WORK_WINDOW": "Shift hors des horaires obligatoires du collaborateur",
@@ -136,15 +138,20 @@ def _issues(ctx: Ctx, p: m.PlanningPeriod, e: m.Employee, sh: m.Shift, current: 
     other = ctx.db.execute(select(m.Shift).join(m.Assignment, m.Assignment.shift_id == m.Shift.id)
                            .where(m.Assignment.employee_id == e.id, m.Shift.day == day, m.Shift.id.not_in([sh.id, *released]))).scalars().first()
     if other is not None:
-        out.append(_issue("SAME_DAY", "override", f"{e.name} est déjà affecté·e ce jour-là ({other.site_code} {other.start_time:%Hh%M}–{other.end_time:%Hh%M}). "
-                          "En confirmant, la nouvelle affectation est enregistrée provisoirement et un rappel « À régulariser » vous demandera "
-                          "de traiter l'affectation initiale.", rule="Un seul shift par jour",
-                          limit="1 shift", reached="2 shifts",
-                          consequence="Double affectation provisoire : conflit à corriger avant toute validation ou publication."))
+        # jamais deux affectations incompatibles enregistrées : soit on DÉPLACE la personne (son shift actuel devient non couvert, signalé),
+        # soit on annule ; aucune dérogation possible (le moteur applique la même règle : repos minimal entre deux shifts)
+        label = f"{other.site_code} {other.start_time:%H:%M}–{other.end_time:%H:%M}"
+        out.append(_issue("SAME_DAY", "move", f"{e.name} est déjà affecté·e ce jour-là ({label}). Choisissez « Déplacer » : {e.name} quitte ce shift, "
+                          "qui deviendra non couvert ; ou annulez.", rule="Un seul shift par jour", limit="1 shift", reached="2 shifts",
+                          consequence=f"Le shift {label} du {day:%d/%m} deviendrait non couvert.", move={"shift_id": str(other.id), "label": label}))
     pre = pre or Pre(ctx, p)
     if moves:  # changements simultanés appliqués au planning de référence (les valeurs « atteintes » en tiennent compte)
         pre = copy.copy(pre)
         pre.base = [dataclasses.replace(a, employee_id=moves[a.slot_id]) if a.slot_id in moves else a for a in pre.base]
+    if released:  # affectations que `e` quitte dans la même opération : exclues de la vérification (repos, chevauchement, plafonds)
+        keys = set(ctx.db.scalars(select(m.Shift.slot_key).where(m.Shift.id.in_(released))))
+        pre = copy.copy(pre)
+        pre.base = [a for a in pre.base if not (a.slot_id in keys and a.employee_id == e.code)]
     inp, base = pre.inp, pre.base
     if slot is not None:  # shift pas encore enregistré : ajouté au problème, optionnel (aucun manque de couverture créé)
         inp = dataclasses.replace(inp, slots=[*inp.slots, slot])
@@ -242,6 +249,7 @@ class ManualIn(BaseModel):
     force: bool = False
     reason: Optional[str] = Field(None, max_length=300)
     expected_from: Optional[str] = Field(None, max_length=64)  # "free" ou id du titulaire affiché : détecte une modification concurrente
+    move_same_day: bool = False  # la personne déjà affectée ce jour-là quitte son shift (qui devient non couvert) pour prendre celui-ci
 
 
 def _view(ctx: Ctx, pid, day: date):
@@ -311,6 +319,20 @@ def manual_assign(pid: str, body: ManualIn, ctx: Ctx = Depends(require("planning
         raise HTTPException(409, detail={"code": "stale", "can_override": False, "issues": [],
                                          "message": "Ce shift vient d'être modifié par quelqu'un d'autre. La liste a été actualisée : vérifiez puis recommencez."})
     issues = _issues(ctx, p, e, sh, current)
+    vacated = []
+    moving = [i for i in issues if i["level"] == "move"]
+    if moving and not body.move_same_day:
+        raise HTTPException(409, detail={"code": "needs_move", "issues": issues, "can_override": False, "move": moving[0].get("move"),
+                                         "message": f"{e.name} est déjà affecté·e ce jour-là : déplacez son affectation (son shift actuel deviendra non couvert) ou annulez."})
+    if moving:  # déplacement : ses autres affectations du jour sont retirées dans la même transaction, puis tout est revérifié sans elles
+        olds = list(ctx.db.execute(select(m.Assignment, m.Shift).join(m.Shift, m.Shift.id == m.Assignment.shift_id)
+                                   .where(m.Assignment.employee_id == e.id, m.Shift.day == sh.day, m.Shift.id != sh.id).with_for_update(of=m.Assignment)).all())
+        if any(oa.locked and oa.source != "manual" for oa, _osh in olds):
+            raise HTTPException(409, detail={"code": "blocked", "issues": [], "can_override": False,
+                                             "message": f"L'affectation actuelle de {e.name} ce jour-là est verrouillée : déverrouillez-la d'abord."})
+        issues = _issues(ctx, p, e, sh, current, released=tuple(osh.id for _oa, osh in olds))
+        for oa, osh in olds:
+            vacated.append({"shift_id": str(osh.id), "day": osh.day.isoformat(), "site": osh.site_code, "start": osh.start_time.isoformat()[:5], "end": osh.end_time.isoformat()[:5]})
     refusal = override_refusal(ctx, (e.id, current.employee_id if current else None))
     can_override = refusal is None
     if any(i["level"] == "blocking" for i in issues):
@@ -323,6 +345,13 @@ def manual_assign(pid: str, body: ManualIn, ctx: Ctx = Depends(require("planning
         raise HTTPException(403, detail={"code": "forbidden", "issues": issues, "can_override": False, "message": refusal})
     from_emp = ctx.db.get(m.Employee, current.employee_id) if current else None
     before_minutes = month_minutes(ctx.db, [e.id], [(sh.day.year, sh.day.month)])
+    if vacated:
+        from ..history import shift_context
+        for oa, osh in olds:
+            audit(ctx, "assignment.manual_remove", "assignment", oa.id, {**shift_context(ctx.db, osh), "from": {"id": str(e.id), "name": e.name}, "to": None,
+                                                                        "reason": "déplacé·e sur un autre shift du même jour", "vacated": True})
+            ctx.db.delete(oa)
+        ctx.db.flush()
     extra = {"forced": bool(issues), "approved_by_role": ctx.user.role if issues else None, "reason": body.reason, "issues": [i["message"] for i in issues],
              "rules": [{k: i.get(k) for k in ("code", "rule", "limit", "reached")} for i in issues]}
     if current is not None:
@@ -348,13 +377,16 @@ def manual_assign(pid: str, body: ManualIn, ctx: Ctx = Depends(require("planning
     regularize.resolve(ctx.db, p.id)  # un transfert peut régulariser une double affectation existante
     reminders = regularize.register_doubles(ctx.db, ctx.tenant_id, p.id, e.id, a.id, ctx.user.id)
     audit(ctx, action, "assignment", a.id, assignment_detail(ctx.db, sh, from_emp, e, **extra))
-    return {"assignment_id": str(a.id), "kind": "transfer" if from_emp else "assign", "forced": bool(issues), "conflicts": _conflicts(ctx, p.id),
+    return {"assignment_id": str(a.id), "kind": "transfer" if from_emp else "assign", "forced": bool(issues), "conflicts": _conflicts(ctx, p.id), "vacated": vacated,
             "regularizations": reminders}
 
 
 def _decide(ctx: Ctx, issues: list, people: tuple, force: bool, what: str) -> None:
     """Même décision que pour une affectation manuelle : bloquant -> refus ; alertes sans confirmation -> 409 ; dérogation réservée."""
     refusal = override_refusal(ctx, people)
+    if any(i["level"] == "move" for i in issues):
+        raise HTTPException(409, detail={"code": "blocked", "issues": issues, "can_override": False,
+                                         "message": f"{what} impossible : la personne est déjà affectée ce jour-là. Utilisez « Déplacer » depuis la journée concernée."})
     if any(i["level"] == "blocking" for i in issues):
         raise HTTPException(409, detail={"code": "blocked", "issues": issues, "can_override": False,
                                          "message": f"{what} impossible : une règle non dérogeable est en cause."})

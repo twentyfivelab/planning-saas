@@ -86,7 +86,7 @@ test("2-5. janvier 2027 : effectif (Zaki décoché), exception de jours, indispo
   await row.getByRole("button", { name: "Configurer" }).click();
   const sheet = page.getByRole("dialog", { name: "Fiche — Mila" });
   await sheet.getByRole("radiogroup", { name: "Portée du nombre maximum de jours par semaine" }).getByRole("radio", { name: /Exception pour Janvier 2027/ }).check();
-  await sheet.getByLabel("Jours par semaine (Janvier 2027)").selectOption("3");
+  await sheet.getByLabel("Maximum par semaine (Janvier 2027)").selectOption("3");
   await expect(sheet.getByText("Enregistré automatiquement", { exact: true }).first()).toBeVisible();
   await sheet.getByRole("button", { name: /^\S+ 20 janv\. 2027/ }).click();
   await expect.poll(async () => (await j(page, `/employees/${((await j(page, "/employees")) as { id: string; code: string }[]).find((e) => e.code === "mila")!.id}/availability`)).dates).toContain("2027-01-20");
@@ -140,11 +140,16 @@ test("2-5. janvier 2027 : effectif (Zaki décoché), exception de jours, indispo
     await form.getByRole("button", { name: "Ajouter l'animation" }).click();
     await expect(card.getByRole("table", { name: `Animations de ${SITE}` })).toContainText(BRAND);
     const brandRow = ed.getByRole("row").filter({ has: page.getByText(BRAND, { exact: true }) }).last();
-    await brandRow.getByRole("button", { name: "Autoriser des collaborateurs" }).click();
-    const au = page.getByRole("dialog", { name: `Autoriser sur ${BRAND}` });
+    await brandRow.getByRole("button", { name: "Collaborateurs et priorités" }).click();
+    const au = page.getByRole("dialog", { name: `Collaborateurs et priorités — ${BRAND}` });
     await expect(au.getByRole("list", { name: "Collaborateurs à autoriser" })).toBeVisible();
     for (const n of ["Sahra", "Kristina"]) await au.getByLabel(n, { exact: true }).check();
     await au.getByRole("button", { name: /^Autoriser/ }).click();
+    // les deux apparaissent avec leur niveau, modifiable depuis la marque (Kristina passe en secondaire)
+    await expect(au.getByLabel("Niveau de Sahra")).toHaveValue("priority");
+    await au.getByLabel("Niveau de Kristina").selectOption("secondary");
+    await expect.poll(async () => ((await j(page, "/employees")) as { name: string; brands: Record<string, string> }[]).find((e) => e.name === "Kristina")!.brands[BRAND]).toBe("secondary");
+    await au.getByTestId("brand-team").getByRole("button", { name: "Fermer" }).click();
     await expect(au).toBeHidden();
     await ed.getByLabel("Nom du site").focus();
     await page.keyboard.press("Escape"); // fermeture au clavier (Échap)
@@ -152,7 +157,7 @@ test("2-5. janvier 2027 : effectif (Zaki décoché), exception de jours, indispo
     const row = page.getByRole("table", { name: "Sites du mois" }).getByRole("row").filter({ hasText: SITE });
     await expect(row).toContainText(BRAND);
     const site = ((await j(page, `/periods/${jan.id}/sites`)) as { name: string; shifts: number }[]).find((x) => x.name === SITE)!;
-    expect(site.shifts).toBe(2 * 21); // 2 personnes × 21 jours ouvrés de janvier 2027 : besoins reconnus par le moteur
+    expect(site.shifts).toBe(2 * 31); // 2 personnes × 31 jours (du lundi au dimanche par défaut) de janvier 2027 : besoins reconnus par le moteur
     const brand = ((await j(page, `/periods/${jan.id}/brands`)) as { code: string; schedules: string[]; shifts: number }[]).find((x) => x.code === BRAND)!;
     expect(brand.schedules).toEqual(["09:00–18:00"]);
     expect(((await j(page, "/employees")) as { code: string; brands: Record<string, string> }[]).filter((e) => BRAND in e.brands).map((e) => e.code).sort()).toEqual(["kristina", "sahra"]);

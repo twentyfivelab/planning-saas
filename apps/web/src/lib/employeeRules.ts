@@ -1,5 +1,5 @@
 export type MaxDaysPeriod = "week" | "month";
-export type TimePref = "matin" | "middle" | "soir";
+export type TimePref = "matin" | "middle" | "apres_midi" | "soir";
 
 export type RulesDraft = {
   max_days_count: number | null; max_days_period: MaxDaysPeriod | null;
@@ -7,6 +7,8 @@ export type RulesDraft = {
   sunday_quota: number | null; sunday_mode: "max" | "exact";
   /** jours travaillés par mois civil : null = « Pas de préférence » (le plafond mensuel d'heures reste appliqué) */
   min_days_month?: number | null; max_days_month?: number | null;
+  /** minimum de jours par semaine (semaines complètes du mois) : null = « Pas de préférence » */
+  min_days_week?: number | null;
 };
 
 /** Contrôle d'un couple minimum / maximum de jours par mois (indépendants ; une journée compte une fois). */
@@ -21,11 +23,12 @@ export function validateDays(min: number | null | undefined, max: number | null 
 
 export const NO_PREF = "";
 export const PERIOD_LABEL: Record<MaxDaysPeriod, string> = { week: "Semaine", month: "Mois" };
-export const TIME_PREF_LABEL: Record<TimePref, string> = { matin: "Matin", middle: "Middle shift", soir: "Soir" };
+export const TIME_PREF_LABEL: Record<TimePref, string> = { matin: "Matin", middle: "Intermédiaire", apres_midi: "Après-midi", soir: "Soir" };
 export const TIME_PREF_HELP: Record<TimePref, string> = {
   matin: "Ouvertures : shifts commençant avant 9 h (6 h, 7 h, 8 h).",
   middle: "Shifts intermédiaires : commençant entre 9 h et 11 h 59 (10 h, 11 h).",
-  soir: "Fermetures : shifts commençant à partir de 12 h (12 h–21 h, 12 h 30–21 h 30).",
+  apres_midi: "Shifts d'après-midi : commençant entre 12 h et 13 h 59 (12 h–21 h, 12 h 30–21 h 30).",
+  soir: "Shifts du soir : commençant à partir de 14 h (14 h–23 h).",
 };
 
 /** Valeurs possibles du nombre de jours : 1 à 7 pour une semaine, 1 à `periodDays` (31 au plus) pour le mois. */
@@ -45,6 +48,8 @@ export function validateDraft(d: RulesDraft, nSundays = 5, periodDays = 31): str
   if (d.time_pref_strict && d.time_pref === null) errs.push("Choisissez une préférence horaire avant de la rendre stricte.");
   if (d.sunday_quota !== null && (d.sunday_quota < 0 || d.sunday_quota > nSundays)) errs.push(`Cette période compte ${nSundays} dimanche(s).`);
   errs.push(...validateDays(d.min_days_month, d.max_days_month, periodDays));
+  if (d.min_days_week != null && d.max_days_period === "week" && d.max_days_count != null && d.min_days_week > d.max_days_count)
+    errs.push(`Le minimum (${d.min_days_week} jours par semaine) dépasse le maximum (${d.max_days_count} jours par semaine) : corrigez l'un des deux.`);
   return errs;
 }
 
@@ -54,6 +59,7 @@ export const parseNum = (v: string): number | null => (v === NO_PREF ? null : Nu
 export function summarize(d: RulesDraft): string[] {
   const out: string[] = [];
   if (d.min_days_month != null) out.push(`Min ${d.min_days_month} j / mois`);
+  if (d.min_days_week != null) out.push(`Min ${d.min_days_week} j / semaine`);
   if (d.max_days_month != null) out.push(`Max ${d.max_days_month} j / mois`);
   if (d.max_days_count !== null && d.max_days_period) out.push(`Max ${d.max_days_count} j / ${d.max_days_period === "week" ? "semaine" : "mois"}`);
   if (d.time_pref) out.push(`${TIME_PREF_LABEL[d.time_pref]} ${d.time_pref_strict ? "(strict)" : "(souple)"}`);

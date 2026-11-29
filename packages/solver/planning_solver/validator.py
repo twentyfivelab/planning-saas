@@ -9,7 +9,7 @@ from dataclasses import dataclass, field
 from datetime import date, timedelta
 from typing import Dict, List, Optional
 
-from .context import PRESENCE_ORDER, presence_ok
+from .context import PRESENCE_ORDER, min_week_needs, period_of, prepare, presence_ok
 from .model import Assignment, Slot, SolverInput, fmt_minutes, month_label
 from .sundays import sundays_in
 from .timecalc import shift_bounds, shift_hours
@@ -61,7 +61,7 @@ def _category(sl: Slot, starts: Dict[str, set]):
     if len(starts.get(sl.site, {sl.start})) < 2:
         return None  # boutique à horaire unique : aucune préférence n'a de sens
     minutes = sl.start.hour * 60 + sl.start.minute
-    return "matin" if minutes < 9 * 60 else ("middle" if minutes < 12 * 60 else "soir")
+    return "matin" if minutes < 9 * 60 else ("middle" if minutes < 12 * 60 else ("apres_midi" if minutes < 14 * 60 else "soir"))
 
 
 def validate(inp: SolverInput, assignments: List[Assignment]) -> List[str]:
@@ -279,6 +279,16 @@ def violations(inp: SolverInput, assignments: List[Assignment]) -> List[Violatio
                 add("MIN_DAYS_NOT_MET", f"MIN_DAYS_NOT_MET: {e.name} {n_days}<{e.min_days_month} jours en {month_label(*key)}", e.id,
                     [a.slot_id for a in mine], limit=f"{e.min_days_month} jours", reached=f"{n_days} jours")
 
+    # minimum de jours par semaine (semaines complètes de la période, dans la limite des jours où il peut travailler)
+    prep_w = prepare(inp) if any(e.min_days_week for e in inp.employees) else None
+    for e in (inp.employees if prep_w is not None else ()):
+        mine_days = {slots[a.slot_id].day for a in per_emp.get(e.id, ())}
+        for wdays, need in min_week_needs(prep_w, e):
+            n = sum(1 for d in wdays if d in mine_days)
+            if n < need:
+                add("MIN_DAYS_WEEK", f"MIN_DAYS_WEEK: {e.name} {n}<{need} jours la semaine du {wdays[0]}", e.id,
+                    [a.slot_id for a in per_emp.get(e.id, ()) if slots[a.slot_id].day in wdays], limit=f"{need} jours", reached=f"{n} jours")
+
     # relations strictes entre collaborateurs (même jour, même site)
     where = {eid: {(slots[a.slot_id].day, slots[a.slot_id].site) for a in lst} for eid, lst in per_emp.items()}
 
@@ -304,6 +314,19 @@ def violations(inp: SolverInput, assignments: List[Assignment]) -> List[Violatio
                 if r.kind == "avoid_together" and r.strict and getattr(r, "scope", "site_day") == "site_day" and (d, site) in where.get(r.other, ()) and (
                         eid < r.other or not any(x.kind == r.kind and x.other == eid and x.strict for x in emps[r.other].relations)):
                     add("RELATION_AVOID", f"RELATION_AVOID: {e.name} et {emps[r.other].name} le {d} à {site}", eid, at(eid, d, site) + at(r.other, d, site))
+    # « shifts différents » obligatoire : jamais le même moment de la journée (matin / milieu / après-midi) s'ils travaillent le même jour
+    for eid, lst in per_emp.items():
+        e = emps[eid]
+        o = e.opposite_of
+        if not o or o not in per_emp or eid > o or not (e.opposite_strict or emps[o].opposite_strict):
+            continue
+        for a in lst:
+            sa = slots[a.slot_id]
+            for b in per_emp[o]:
+                sb = slots[b.slot_id]
+                if sa.day == sb.day and period_of(sa) == period_of(sb):
+                    add("RELATION_SAME_SHIFT", f"RELATION_SAME_SHIFT: {e.name} et {emps[o].name} le {sa.day} sur le même moment de la journée "
+                        f"({sa.start:%H:%M} / {sb.start:%H:%M}) alors qu'ils doivent travailler sur des shifts différents", eid, [a.slot_id, b.slot_id])
     # « à séparer » de portée élargie (vérification propre, sans le code du générateur) : même jour tous sites, ou horaires qui se chevauchent
     for eid, lst in per_emp.items():
         e = emps[eid]

@@ -815,3 +815,20 @@ Remarques :
 - **Solutions multiples** : le moteur peut produire des variantes, mais les simulations ont été retirées de l'interface à votre demande ; rien n'est prévu tant que vous ne souhaitez pas les réafficher.
 - E-mails (notifications, invitations) : dépendent de la décision D2 ; en attendant, tout passe par la page « Notifications ».
 - Toujours exclu sans validation : les règles juridiques non validées (D4) ; la plateforme n'est pas présentée comme commercialisable.
+
+## Spécification en 14 points (29/11/2026) : ce qui a changé
+
+Base : l'architecture existante (moteur hiérarchique, vérificateur indépendant, paramètres figés des plannings, contrôles manuels communs). Aucun système parallèle.
+
+| Point | Conservé | Modifié / ajouté |
+|---|---|---|
+| 1. Marques | Animations versionnées par mois, budgets par marque et par mois, marques « marque + boutique » (Ploom GVA3 ≠ GVA9) | Nouvelle animation : lundi à dimanche cochés par défaut ; fenêtre « Collaborateurs et priorités » par marque (niveau modifiable, retrait) |
+| 2. Collaborateurs | Archivage avec historique conservé | Suppression définitive possible seulement sans historique, avec double confirmation ; minimum de jours par semaine (« Pas de préférence » par défaut) ; quatre préférences horaires : matin (< 9 h), intermédiaire (9 h–11 h 59), après-midi (12 h–13 h 59), soir (≥ 14 h) |
+| 3. Heures et pauses | Calcul unique `shift_hours` (moteur, API, exports) | Écran : boutons 8 / 7 / 6 h comptées, présence · pause · heures comptées affichées (9 h–18 h avec 1 h de pause = 8 h) |
+| 4. Co-branding | Répartition sans double comptage (`split_allocation`) ; éligibilité = autorisé pour toutes les marques du shift | Réglage dans la fiche de la marque (partenaire, part en %, à partir d'un mois), symétrique, historisé ; Nuxe + Cellcosmet converties à l'identique (migration 0022) ; visible dans la vérification avant génération |
+| 7. Relations | « Pas de chevauchement », « pas le même jour » | « Shifts différents » peut être obligatoire (jamais le même moment de la journée ; 6 h–15 h et 12 h–21 h restent possibles) ; libellés et aides distincts |
+| 10. Modifications directes | Verrous de concurrence, journal | Réaffectation contrôlée AVANT l'enregistrement (refus, dérogation motivée ou « Déplacer ») ; jamais deux affectations incompatibles ; le shift libéré reste visible comme non couvert |
+
+Migration 0022 : `employees.time_pref` (12 caractères, quatre valeurs), `employees.min_days_week`, `brands.cobranding`, conversion prudente des besoins communs existants (couple ambigu laissé tel quel). Les plannings figés n'utilisent pas « soir » : les bornes du matin et de l'intermédiaire sont inchangées, aucun planning existant ne change de conformité.
+
+Scénarios ajoutés : `apps/api/tests/test_scenarios_cobranding.py` (4 h + 4 h, aucune double heure, mémorisation symétrique, désactivation à partir d'un mois sans effet sur novembre, couples incohérents refusés), `apps/api/tests/test_scenarios_wfm.py` (journées de 8, 7 et 6 h, minimum par semaine, « shifts différents » obligatoire), `packages/solver/tests/test_pair_rules.py`, `e2e/reassign.spec.ts` (test 9 : « Déplacer »).

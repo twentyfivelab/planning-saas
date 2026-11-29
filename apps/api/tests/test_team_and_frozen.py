@@ -107,9 +107,12 @@ def test_suppression_conserve_l_historique_et_retire_des_prochains_plannings(t):
     ana = t["emps"]["ana"]
     assert any(e == ana["id"] for _k, e in before)
     prev = o.get(f"/employees/{ana['id']}/deletion-preview").json()
-    assert prev["name"] == "Ana"
+    assert prev["name"] == "Ana" and prev["has_history"] is True and prev["assignments"] > 0
+    # historique présent : la suppression définitive est refusée (elle effacerait les anciens plannings) -> archivage
+    r = o.delete(f"/employees/{ana['id']}", params={"permanent": "true"})
+    assert r.status_code == 409 and r.json()["detail"]["code"] == "has_history"
     r = o.delete(f"/employees/{ana['id']}")
-    assert r.status_code == 200 and r.json()["message"] == "Le collaborateur Ana a été supprimé avec succès."
+    assert r.status_code == 200 and r.json()["message"].startswith("Le collaborateur Ana a été archivé")
     assert o.delete(f"/employees/{ana['id']}").status_code == 409
     assert ana["id"] not in {e["id"] for e in o.get("/employees").json()}
     assert ana["id"] in {e["id"] for e in o.get("/employees?include_deleted=true").json()}
@@ -267,7 +270,8 @@ def test_reduire_un_depassement_reste_possible(t):
     rows = o.get(f"/periods/{pids[OCT]}/schedule").json()["assignments"]
     a, b = rows[0], next(x for x in rows if x["employee_id"] != rows[0]["employee_id"])
     r = o.put(f"/assignments/{a['assignment_id']}", json={"employee_id": b["employee_id"]})
-    assert r.status_code == 409 and r.json()["detail"]["code"] == "monthly_cap"  # aggraverait le dépassement de B
+    d = r.json()["detail"]  # aggraverait le dépassement de B : refusé AVANT l'enregistrement, cause précise
+    assert r.status_code == 409 and d["code"] == "blocked" and any(i["code"] == "MONTHLY_CAP" for i in d["issues"])
     r = o.patch(f"/shifts/{a['shift_id']}", json={"start_time": "09:00:00", "end_time": "13:00:00", "break_minutes": 0})
     assert r.status_code == 200, r.text  # réduit les heures de A : permis
     assert o.put("/settings/monthly-cap", json={"hours": 176}).status_code == 200
@@ -457,3 +461,16 @@ def test_impact_identique_au_rapport_complet_de_chaque_mois():
                 assert got is None
             else:
                 assert (got["hard"], got["soft"]) == ref["plan"] and (got["if_applied"]["hard"], got["if_applied"]["soft"]) == ref["current"], (emp["name"], pid)
+
+
+
+def test_suppression_definitive_sans_historique(t):
+    """Une fiche sans aucun historique peut être supprimée définitivement ; elle disparaît, avec ses paramètres."""
+    o = t["o"]
+    e = o.post("/employees", json={"code": "sans-histo", "name": "Sans Historique", "brands": {}}).json()
+    assert o.post("/unavailabilities", json={"employee_id": e["id"], "weekday": 2}).status_code == 201
+    prev = o.get(f"/employees/{e['id']}/deletion-preview").json()
+    assert prev["has_history"] is False
+    r = o.delete(f"/employees/{e['id']}", params={"permanent": "true"})
+    assert r.status_code == 200 and r.json()["permanent"] is True
+    assert e["id"] not in {x["id"] for x in o.get("/employees?include_deleted=true").json()}

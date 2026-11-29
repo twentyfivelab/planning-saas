@@ -105,7 +105,8 @@ def blocking_issues(db, p: m.PlanningPeriod, e: m.Employee, sh: m.Shift) -> list
     simple préférence rend la proposition inapplicable."""
     from .routers.manual_shifts import _issues
     current = db.scalar(select(m.Assignment).where(m.Assignment.shift_id == sh.id))
-    return [i for i in _issues(_ctx(db), p, e, sh, current) if i["level"] in ("blocking", "override")]
+    # « move » (déjà affecté·e ce jour-là) : un remplacement n'enlève jamais quelqu'un d'un autre shift -> incompatible, comme un blocage
+    return [i for i in _issues(_ctx(db), p, e, sh, current) if i["level"] in ("blocking", "override", "move")]
 
 
 def _schedule_expiry(db, tenant_id, offer_id, at: datetime) -> None:

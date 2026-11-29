@@ -8,7 +8,7 @@ from typing import Dict, Iterable, List, Optional, Tuple
 
 from .context import (Prepared, cost_units, coverage_cost, fairness_units, hours_units, realized_targets, individual_penalty, period_of, prepare,
                       preference_checks, presence_ok, relation_pairs, overlaps, history_excess)
-from .model import Assignment, DEFAULT_WEIGHTS, REINFORCE, SECONDARY, Slot, SolverInput
+from .model import Assignment, DEFAULT_WEIGHTS, LATE_CATEGORIES, REINFORCE, SECONDARY, Slot, SolverInput
 
 
 def _ceil_div(a: int, b: int) -> int:
@@ -96,8 +96,9 @@ class Evaluator:
             for st in {s.site for s in today}:
                 if st not in next_sites:
                     out["site_change"] += W["site_change"]
-            cats_t = {prep.category[s.id] for s in today}
-            cats_n = {prep.category[s.id] for s in tomorrow}
+            band = lambda c: "soir" if c in LATE_CATEGORIES else c  # noqa: E731 — même regroupement que le moteur (après-midi et soir = tardif)
+            cats_t = {band(prep.category[s.id]) for s in today}
+            cats_n = {band(prep.category[s.id]) for s in tomorrow}
             for c1, c2 in (("matin", "soir"), ("soir", "matin")):
                 if c1 in cats_t and c2 in cats_n:
                     out["alternation"] += W["alternation"]
@@ -108,7 +109,7 @@ class Evaluator:
         out = []
         for e in self.inp.employees:
             if e.opposite_of and e.opposite_of in self.prep.emps and e.id < e.opposite_of:
-                out.append(("opposite", e.id, [e.opposite_of], False))
+                out.append(("opposite", e.id, [e.opposite_of], e.opposite_strict or self.prep.emps[e.opposite_of].opposite_strict))
         for kind, e, others, strict, scope in relation_pairs(self.prep):
             out.append((kind if scope == "site_day" else f"{kind}:{scope}", e.id, others, strict))
         return out

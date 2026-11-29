@@ -210,6 +210,25 @@ def min_days_need(prep: Prepared, e: Employee, key: Tuple[int, int]) -> int:
     return max(0, e.min_days_month - len(prep.outside_month_days.get((e.id, key), ())))
 
 
+def min_week_needs(prep: Prepared, e: Employee) -> List[Tuple[List[date], int]]:
+    """Minimum de jours par semaine : pour chaque semaine ISO ENTIÈREMENT dans la période, (jours, minimum exigé). Le minimum est limité aux
+    jours où il peut réellement travailler cette semaine-là (congés, indisponibilités, absence de besoin) : jamais une exigence impossible.
+    Les semaines à cheval sur deux mois ne sont pas concernées (le mois voisin n'est pas encore planifié)."""
+    if not e.min_days_week or e.excluded or e.left_on is not None:
+        return []
+    weeks: Dict[tuple, List[date]] = defaultdict(list)
+    for d in prep.days:
+        weeks[d.isocalendar()[:2]].append(d)
+    possible = {s.day for s in prep.by_emp.get(e.id, ())}
+    out = []
+    for wdays in weeks.values():
+        if len(wdays) == 7:
+            need = min(e.min_days_week, sum(1 for d in wdays if d in possible))
+            if need > 0:
+                out.append((wdays, need))
+    return out
+
+
 def period_of(s: Slot) -> str:
     """Moment de la journée pour les relations entre collaborateurs (horaires opposés) : matin / milieu / après-midi."""
     h = s.start.hour + s.start.minute / 60

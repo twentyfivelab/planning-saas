@@ -16,13 +16,13 @@ VERSION = 1
 
 # champs de la fiche conservés par le planning (tout le reste est propre au mois et lu en direct)
 FICHE_FIELDS = ("brands", "skills", "weight", "contract", "legal_weekly_max_minutes", "available_weekdays", "unavailable_weekdays",
-                "forbidden_tags", "max_days_per_week", "max_days_count", "max_days_period", "min_days_month", "max_days_month",
+                "forbidden_tags", "max_days_per_week", "max_days_count", "max_days_period", "min_days_month", "max_days_month", "min_days_week",
                 "time_pref", "time_pref_strict", "latest_start", "preferred_times", "preferred_tags", "preference_strength",
                 "weekly_rest_days_pref", "weekly_rest_days_hard", "rest_weekdays_hard", "rest_weekdays_soft", "allowed_sites",
-                "preferred_sites", "opposite_of", "relations", "work_window")
+                "preferred_sites", "opposite_of", "opposite_strict", "relations", "work_window")
 # champs apparus après la création de plannings existants : absents d'un planning conservé = valeur par défaut du moteur (jamais la valeur
 # actuelle, qui créerait un effet rétroactif) ; une différence est signalée et ne s'applique qu'avec « Appliquer les paramètres actuels »
-LATE_FICHE = {"work_window": None}
+LATE_FICHE = {"work_window": None, "opposite_strict": False, "min_days_week": None}
 LATE_CONFIG = {"travel_minutes": []}
 LATE_WEIGHTS = ("history",)
 # ancienne valeur PAR DÉFAUT de la priorité individuelle (poids d'allocation), qui créait une priorité automatique : elle n'est plus
@@ -47,7 +47,7 @@ LABELS = {
     "preferred_tags": "Types de shift préférés", "preference_strength": "Force des préférences", "weekly_rest_days_pref": "Jours de repos par semaine",
     "weekly_rest_days_hard": "Jours de repos obligatoires", "rest_weekdays_hard": "Jours de repos fixes (obligatoires)",
     "rest_weekdays_soft": "Jours de repos souhaités", "allowed_sites": "Sites autorisés", "preferred_sites": "Sites préférés",
-    "opposite_of": "Horaires opposés avec", "relations": "Relations entre collaborateurs", "contract_ended": "Contrat terminé (hors effectif)",
+    "opposite_of": "Shifts différents de", "opposite_strict": "Shifts différents (obligatoire)", "relations": "Relations entre collaborateurs", "contract_ended": "Contrat terminé (hors effectif)",
     "rest_hours": "Repos quotidien minimum", "max_consecutive_days": "Jours consécutifs maximum", "weights": "Pondérations de l'algorithme",
     "hierarchical": "Optimisation hiérarchisée", "break_rules": "Pauses minimales", "monthly_cap_minutes": "Plafond mensuel d'heures",
     "work_window": "Horaires obligatoires", "travel_minutes": "Temps de déplacement entre sites",

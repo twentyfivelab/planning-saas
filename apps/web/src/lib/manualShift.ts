@@ -1,7 +1,8 @@
 import { ApiError } from "./api";
 
-export type Issue = { code: string; level: "blocking" | "override" | "soft"; message: string; legal: boolean; needs_unlock?: boolean; rule?: string; limit?: string; reached?: string; consequence?: string };
-export type AssignDetail = { code: "blocked" | "needs_confirmation" | "forbidden" | "locked" | "stale" | "gone"; issues?: Issue[]; can_override: boolean; message: string; refusal?: string | null };
+/** level « move » : la personne est déjà affectée ce jour-là — seul choix possible : la DÉPLACER (son shift devient non couvert) ou annuler. */
+export type Issue = { code: string; level: "blocking" | "override" | "soft" | "move"; message: string; legal: boolean; needs_unlock?: boolean; rule?: string; limit?: string; reached?: string; consequence?: string; move?: { shift_id: string; label: string } };
+export type AssignDetail = { code: "blocked" | "needs_confirmation" | "needs_move" | "forbidden" | "locked" | "stale" | "gone"; issues?: Issue[]; can_override: boolean; message: string; refusal?: string | null; move?: { shift_id: string; label: string } | null };
 export type DayRow = {
   shift_id: string; assignment_id: string | null; slot_key: string; site: string; start: string; end: string; effective_minutes: number; brands: string[];
   status: "available" | "assigned"; locked: boolean; manual: boolean; assigned_to: { id: string; name: string } | null; mine: boolean; brand_ok: boolean;
@@ -25,6 +26,7 @@ export function sortRows(rows: DayRow[]): DayRow[] {
 }
 
 export const blockingOf = (issues: Issue[] = []) => issues.filter((i) => i.level === "blocking");
+export const moveOf = (issues: Issue[] = []) => issues.find((i) => i.level === "move") ?? null;
 /** « Accepter quand même » n'est proposé que si rien n'est bloquant et que le rôle peut déroger. */
 export const canAccept = (d: AssignDetail) => d.code === "needs_confirmation" && d.can_override && blockingOf(d.issues).length === 0;
 
