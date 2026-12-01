@@ -11,6 +11,10 @@ test("redirige vers la connexion sans session", async ({ page }) => {
   await expect(page).toHaveURL(/\/login/);
 });
 
+// « mois en cours » et « Aujourd'hui » : ces parcours sont écrits pour le 17/11/2026 (données de démonstration) ; l'horloge du navigateur est
+// fixée à cette date pour qu'ils ne dépendent pas du jour réel de l'exécution
+test.beforeEach(async ({ page }) => { await page.clock.setFixedTime(new Date("2026-11-17T10:00:00+01:00")); });
+
 test("connexion, planning, verrouillage et déconnexion", async ({ page }) => {
   test.skip(!email || !password, "E2E_EMAIL / E2E_PASSWORD non définis");
   await page.goto("/login");

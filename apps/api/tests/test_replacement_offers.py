@@ -3,7 +3,7 @@ refus, expiration, annulation ou caducité ne laissent jamais le shift vacant ; 
 Données entièrement créées par les tests."""
 import threading
 import uuid
-from datetime import timedelta
+from datetime import date, timedelta
 
 import pytest
 from sqlalchemy import text
@@ -48,8 +48,9 @@ def sched(o, pid):
 def pick(t, day=None):
     """Un shift tenu, et ses remplaçants compatibles (dans l'ordre du classement), avec un compte."""
     o = t["o"]
+    soon = (date.today() + timedelta(days=2)).isoformat()  # un shift qui commence trop tôt ne peut pas attendre une réponse (« too_late »)
     for a in sched(o, t["pid"]):
-        if day and a["day"] != day:
+        if (day and a["day"] != day) or a["day"] <= soon:
             continue
         rk = o.get(f"/shifts/{a['shift_id']}/replacements").json()
         ok = [c["employee_uuid"] for c in rk["candidates"] if c["status"] == "compatible" and t["by_id"].get(c["employee_uuid"]) in t["users"]]
@@ -191,7 +192,7 @@ def test_shift_modifie_ou_remplace_pendant_l_attente(t):
     # horaires modifiés pendant l'attente sur un autre shift
     b, cands2 = None, None
     for x in sched(o, pid):
-        if x["shift_id"] == a["shift_id"]:
+        if x["shift_id"] == a["shift_id"] or x["day"] <= (date.today() + timedelta(days=2)).isoformat():  # shift encore à venir
             continue
         rk = o.get(f"/shifts/{x['shift_id']}/replacements").json()
         ok = [c["employee_uuid"] for c in rk["candidates"] if c["status"] == "compatible" and by_id.get(c["employee_uuid"]) in users]
@@ -258,7 +259,7 @@ def test_acceptations_simultanees_jamais_de_double_affectation(t):
         day_shifts.setdefault(x["day"], []).append(x)
     target = None
     for day, xs in sorted(day_shifts.items()):
-        if len(xs) < 2 or day == a["day"]:
+        if len(xs) < 2 or day == a["day"] or day <= (date.today() + timedelta(days=2)).isoformat():  # shifts encore à venir
             continue
         free = [k for k in users if t["emps"][k]["id"] not in {y["employee_id"] for y in xs}]
         for k in free:

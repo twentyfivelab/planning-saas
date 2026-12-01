@@ -4,7 +4,7 @@ import { Badge, Button, Callout, Card, EmptyState, Field, Input, Select } from "
 import { Modal } from "@/components/ui/Modal";
 import { useToast } from "@/components/ui/Toast";
 import { useApi } from "@/components/hooks";
-import { api } from "@/lib/api";
+import { api, ApiError } from "@/lib/api";
 import { brandColor } from "@/lib/brand";
 import { invalidate } from "@/lib/invalidate";
 import { monthLabel } from "@/lib/months";
@@ -17,7 +17,7 @@ type Exc = { day: string; kind: "cancel" | "change" | "add"; label: string; note
 type Animation = { id: string; code: string; brands: { code: string; name: string }[]; cobranded?: boolean; exceptions?: Exc[]; start: string; end: string; break_minutes: number; weekdays: number[]; headcount: number; mandatory: boolean; valid_from: string | null; valid_to: string | null; shared_schedule: boolean; hypothesis: boolean };
 type SiteRow = { code: string; name: string; archived: boolean; archived_from: string | null; animations: Animation[] };
 type Cobranding = { partner: string | null; partner_name: string | null; share: number; since: string | null; authorized_both: number | null; history: { from: string; partner: string | null; share: number }[] };
-type BrandRow = { code: string; name: string; group_code: string | null; archived: boolean; archived_from: string | null; authorized_employees: number; base_budget_minutes?: number | null; cobranding?: Cobranding; base_site_budgets?: Record<string, number>; sites?: string[] };
+type BrandRow = { code: string; name: string; group_code: string | null; archived: boolean; archived_from: string | null; authorized_employees: number; base_budget_minutes?: number | null; cobranding?: Cobranding; base_site_budgets?: Record<string, number>; sites?: string[]; work_minutes?: number; shift_break_minutes?: number };
 type Catalog = { month: string | null; sites: SiteRow[]; brands: BrandRow[] };
 const DOW = ["Lun", "Mar", "Mer", "Jeu", "Ven", "Sam", "Dim"];
 
@@ -27,71 +27,235 @@ const err = (e: unknown) => (e instanceof Error ? e.message : "Opération imposs
  * Sites, marques et animations (marque + site + horaire + jours + nombre de personnes). Les codes sont stables : renommer ne change que
  * le nom affiché. Toute modification s'applique À PARTIR du mois choisi ; les mois précédents gardent leur configuration.
  */
-export function SitesEditor({ month, canEdit }: { month: string; canEdit: boolean }) {
+export function SitesEditor({ month, canEdit, siteExtras }: { month: string; canEdit: boolean; siteExtras?: React.ReactNode }) {
   const toast = useToast();
   const cat = useApi<Catalog>(`/catalog?month=${month}`);
+  const [tab, setTab] = useState<"sites" | "brands">("sites");
   const [siteName, setSiteName] = useState(""); const [brandName, setBrandName] = useState(""); const [brandGroup, setBrandGroup] = useState("");
   const [auth, setAuth] = useState<BrandRow | null>(null);
   const [co, setCo] = useState<BrandRow | null>(null);
+  const [settings, setSettings] = useState<string | null>(null); // code de la marque dont la fiche est ouverte
+  const [removing, setRemoving] = useState<{ kind: "site" | "brand"; code: string; name: string } | null>(null);
   const [added, setAdded] = useState<Added | null>(null); // nouvelle marque : proposer son intégration aux plannings existants
   const groups = [...new Set((cat.data?.brands ?? []).map((b) => b.group_code).filter(Boolean))] as string[];
   const done = (msg: string) => { toast.push(msg, "ok"); cat.reload(); invalidate(); };
   async function run(f: () => Promise<unknown>, msg: string) { try { await f(); done(msg); } catch (e) { toast.push(err(e), "bad"); } }
+  const brandOpen = cat.data?.brands.find((b) => b.code === settings) ?? null;
+  const nSites = cat.data?.sites.length ?? 0, nBrands = cat.data?.brands.length ?? 0;
 
   return (
     <div className="stack">
+      <div className="seg" role="tablist" aria-label="Sites et marques" data-testid="catalog-tabs">
+        {([["sites", `Sites${cat.data ? ` (${nSites})` : ""}`], ["brands", `Marques${cat.data ? ` (${nBrands})` : ""}`]] as const).map(([k, l]) => (
+          <button key={k} type="button" role="tab" id={`catalog-tab-${k}`} aria-controls={`catalog-panel-${k}`} aria-selected={tab === k} className="btn" onClick={() => setTab(k)}>{l}</button>))}
+      </div>
       <Callout kind="info" title={`Modifications à partir de ${monthLabel(month)}`}>Les horaires, jours et besoins modifiés ici s&apos;appliquent à partir de {monthLabel(month)}. Les mois précédents conservent leur configuration et leurs affectations ; renommer un site ou une marque ne change que le nom affiché.</Callout>
-      {canEdit && (
-        <div className="grid-2">
-          <Card title="Ajouter un site">
-            <form className="row" style={{ alignItems: "flex-end" }} onSubmit={(e) => { e.preventDefault(); if (siteName.trim()) void run(() => api("/catalog/sites", { method: "POST", json: { name: siteName.trim() } }), `Site « ${siteName.trim()} » créé.`).then(() => setSiteName("")); }}>
-              <Field label="Nom du site">{(p) => <Input {...p} value={siteName} onChange={(e) => setSiteName(e.target.value)} placeholder="ex. GVA7" />}</Field>
-              <Button type="submit" variant="primary" icon="plus" disabled={!siteName.trim()}>Ajouter le site</Button>
-            </form>
-          </Card>
-          <Card title="Ajouter une marque">
-            <form className="row" style={{ alignItems: "flex-end" }} onSubmit={(e) => { e.preventDefault(); if (brandName.trim()) void run(async () => { const b = await api<{ code: string; name: string }>("/catalog/brands", { method: "POST", json: { name: brandName.trim(), group_code: brandGroup || null } }); setAdded({ kind: "brand", code: b.code, name: b.name }); }, `Marque « ${brandName.trim()} » créée.`).then(() => setBrandName("")); }}>
-              <Field label="Nom de la marque (ou marque + boutique)">{(p) => <Input {...p} value={brandName} onChange={(e) => setBrandName(e.target.value)} placeholder="ex. Ploom GVA7" />}</Field>
-              <Field label="Groupe">{(p) => <Select {...p} value={brandGroup} onChange={(e) => setBrandGroup(e.target.value)}><option value="">Aucun</option>{groups.map((g) => <option key={g} value={g}>{g}</option>)}</Select>}</Field>
-              <Button type="submit" variant="primary" icon="plus" disabled={!brandName.trim()}>Ajouter la marque</Button>
-            </form>
-          </Card>
+      {tab === "sites" && (
+        <div className="stack" role="tabpanel" id="catalog-panel-sites" aria-labelledby="catalog-tab-sites">
+          {canEdit && (
+            <Card title="Ajouter un site">
+              <form className="row" style={{ alignItems: "flex-end" }} onSubmit={(e) => { e.preventDefault(); if (siteName.trim()) void run(() => api("/catalog/sites", { method: "POST", json: { name: siteName.trim() } }), `Site « ${siteName.trim()} » créé.`).then(() => setSiteName("")); }}>
+                <Field label="Nom du site">{(p) => <Input {...p} value={siteName} onChange={(e) => setSiteName(e.target.value)} placeholder="ex. GVA7" />}</Field>
+                <Button type="submit" variant="primary" icon="plus" disabled={!siteName.trim()}>Ajouter le site</Button>
+              </form>
+            </Card>
+          )}
+          {!cat.data ? <div className="skeleton" style={{ height: "12rem" }} aria-hidden="true" /> : cat.data.sites.length === 0 ? <EmptyState icon="briefcase" title="Aucun site">Ajoutez un premier site ci-dessus.</EmptyState>
+            : cat.data.sites.map((s) => <SiteCard key={s.code} site={s} month={month} brands={cat.data!.brands} canEdit={canEdit} run={run} onDelete={() => setRemoving({ kind: "site", code: s.code, name: s.name })} />)}
+          {siteExtras}
         </div>
       )}
-      {!cat.data ? <div className="skeleton" style={{ height: "12rem" }} aria-hidden="true" /> : (
-        <>
-          {cat.data.sites.map((s) => <SiteCard key={s.code} site={s} month={month} brands={cat.data!.brands} canEdit={canEdit} run={run} />)}
-          <Card title="Marques et collaborateurs autorisés">
-            <div className="table-wrap"><table className="table table-cards">
-              <thead><tr><th>Marque</th><th>Groupe</th><th>Budget de base (h / mois)</th><th>Collaborateurs autorisés</th><th>Co-branding</th><th>Statut</th><th><span className="sr-only">Actions</span></th></tr></thead>
-              <tbody>{cat.data.brands.map((b) => (
-                <tr key={b.code}>
-                  <td className="cell-main"><span className="row" style={{ flexWrap: "nowrap" }}><i className="dot" style={{ ["--c" as string]: brandColor(b.code) }} /><strong>{b.name}</strong></span></td>
-                  <td data-label="Groupe">{b.group_code ?? "—"}</td>
-                  <td data-label="Budget de base"><BaseBudget b={b} canEdit={canEdit && !b.archived} run={run} />
-                    {((b.sites ?? []).length > 1 || Object.keys(b.base_site_budgets ?? {}).length > 0) && <BaseSiteBudgets b={b} canEdit={canEdit && !b.archived} run={run} />}</td>
-                  <td data-label="Autorisés" className="num">{b.authorized_employees}</td>
-                  <td data-label="Co-branding">{b.cobranding?.partner ? <Badge tone="info">avec {b.cobranding.partner_name} · {b.cobranding.share} %</Badge> : <span className="faint">—</span>}</td>
-                  <td data-label="Statut">{b.archived ? <Badge>Archivée depuis {monthLabel(b.archived_from!.slice(0, 7))}</Badge> : <Badge tone="ok">Active</Badge>}</td>
-                  <td>{canEdit && <div className="row" style={{ flexWrap: "nowrap" }}>
-                    <Button size="sm" onClick={() => setAuth(b)}>Collaborateurs et priorités</Button>
-                    {!b.archived && <Button size="sm" onClick={() => setCo(b)}>Co-branding</Button>}
-                    {b.archived ? <Button size="sm" onClick={() => run(() => api(`/catalog/brands/${encodeURIComponent(b.code)}`, { method: "PATCH", json: { archived_from: "" } }), `${b.name} réactivée.`)}>Réactiver</Button>
-                      : <Button size="sm" onClick={() => run(() => api(`/catalog/brands/${encodeURIComponent(b.code)}`, { method: "PATCH", json: { archived_from: month } }), `${b.name} archivée à partir de ${monthLabel(month)}.`)}>Archiver</Button>}
-                  </div>}</td>
-                </tr>))}</tbody>
-            </table></div>
-          </Card>
-        </>
+      {tab === "brands" && (
+        <div className="stack" role="tabpanel" id="catalog-panel-brands" aria-labelledby="catalog-tab-brands">
+          {canEdit && (
+            <Card title="Ajouter une marque">
+              <form className="row" style={{ alignItems: "flex-end" }} onSubmit={(e) => { e.preventDefault(); if (brandName.trim()) void run(async () => { const b = await api<{ code: string; name: string }>("/catalog/brands", { method: "POST", json: { name: brandName.trim(), group_code: brandGroup || null } }); setAdded({ kind: "brand", code: b.code, name: b.name }); }, `Marque « ${brandName.trim()} » créée.`).then(() => setBrandName("")); }}>
+                <Field label="Nom de la marque (ou marque + boutique)">{(p) => <Input {...p} value={brandName} onChange={(e) => setBrandName(e.target.value)} placeholder="ex. Ploom GVA7" />}</Field>
+                <Field label="Groupe">{(p) => <Select {...p} value={brandGroup} onChange={(e) => setBrandGroup(e.target.value)}><option value="">Aucun</option>{groups.map((g) => <option key={g} value={g}>{g}</option>)}</Select>}</Field>
+                <Button type="submit" variant="primary" icon="plus" disabled={!brandName.trim()}>Ajouter la marque</Button>
+              </form>
+            </Card>
+          )}
+          {!cat.data ? <div className="skeleton" style={{ height: "12rem" }} aria-hidden="true" /> : (
+            <Card title="Marques et collaborateurs autorisés">
+              <div className="table-wrap"><table className="table table-cards" aria-label="Marques">
+                <thead><tr><th>Marque</th><th>Durée type</th><th>Sites</th><th>Budget de base (h / mois)</th><th>Collaborateurs autorisés</th><th>Co-branding</th><th>Statut</th><th><span className="sr-only">Actions</span></th></tr></thead>
+                <tbody>{cat.data.brands.map((b) => (
+                  <tr key={b.code}>
+                    <td className="cell-main"><span className="row" style={{ flexWrap: "nowrap" }}><i className="dot" style={{ ["--c" as string]: brandColor(b.code) }} /><strong>{b.name}</strong></span>{b.group_code && <span className="faint"> {b.group_code}</span>}</td>
+                    <td data-label="Durée type" className="nowrap">{fmtDuration(b.work_minutes ?? 480)} + {b.shift_break_minutes ?? 60} min</td>
+                    <td data-label="Sites"><div className="row">{(b.sites ?? []).map((x) => <Badge key={x}>{x}</Badge>)}{!(b.sites ?? []).length && <span className="faint">Aucun</span>}</div></td>
+                    <td data-label="Budget de base"><BaseBudget b={b} canEdit={canEdit && !b.archived} run={run} />
+                      {((b.sites ?? []).length > 1 || Object.keys(b.base_site_budgets ?? {}).length > 0) && <BaseSiteBudgets b={b} canEdit={canEdit && !b.archived} run={run} />}</td>
+                    <td data-label="Autorisés" className="num">{b.authorized_employees}</td>
+                    <td data-label="Co-branding">{b.cobranding?.partner ? <Badge tone="info">avec {b.cobranding.partner_name} · {b.cobranding.share} %</Badge> : <span className="faint">—</span>}</td>
+                    <td data-label="Statut">{b.archived ? <Badge>Archivée depuis {monthLabel(b.archived_from!.slice(0, 7))}</Badge> : <Badge tone="ok">Active</Badge>}</td>
+                    <td><div className="row" style={{ flexWrap: "wrap" }}>
+                      <Button size="sm" variant="primary" onClick={() => setSettings(b.code)}>Paramètres</Button>
+                      {canEdit && <>
+                        <Button size="sm" onClick={() => setAuth(b)}>Collaborateurs et priorités</Button>
+                        {!b.archived && <Button size="sm" onClick={() => setCo(b)}>Co-branding</Button>}
+                        {b.archived ? <Button size="sm" onClick={() => run(() => api(`/catalog/brands/${encodeURIComponent(b.code)}`, { method: "PATCH", json: { archived_from: "" } }), `${b.name} réactivée.`)}>Réactiver</Button>
+                          : <Button size="sm" onClick={() => run(() => api(`/catalog/brands/${encodeURIComponent(b.code)}`, { method: "PATCH", json: { archived_from: month } }), `${b.name} archivée à partir de ${monthLabel(month)}.`)}>Archiver</Button>}
+                        <Button size="sm" variant="danger" onClick={() => setRemoving({ kind: "brand", code: b.code, name: b.name })}>Supprimer</Button>
+                      </>}
+                    </div></td>
+                  </tr>))}</tbody>
+              </table></div>
+            </Card>
+          )}
+        </div>
       )}
       <IntegrationModal added={added} onClose={() => setAdded(null)} />
+      <BrandSettingsModal brand={brandOpen} groups={groups} month={month} canEdit={canEdit} onClose={() => setSettings(null)} onSaved={(msg) => done(msg)} />
+      <DeleteModal target={removing} month={month} onClose={() => setRemoving(null)} onDone={(msg) => { setRemoving(null); done(msg); }} />
       <CobrandingModal brand={co} brands={cat.data?.brands ?? []} month={month} onClose={() => setCo(null)} onDone={(msg) => { setCo(null); done(msg); }} />
       <AuthorizeModal brand={auth} onClose={() => { setAuth(null); cat.reload(); }} onDone={(n) => done(`${n} collaborateur(s) autorisé(s).`)} />
     </div>
   );
 }
 
-function SiteCard({ site, month, brands, canEdit, run }: { site: SiteRow; month: string; brands: BrandRow[]; canEdit: boolean; run: (f: () => Promise<unknown>, msg: string) => Promise<void> }) {
+const WORK_OPTIONS = Array.from({ length: 17 }, (_, i) => 240 + i * 30); // 4 h à 12 h, par demi-heure
+const BREAK_OPTIONS = [0, 15, 20, 30, 45, 60, 75, 90, 120];
+
+/** Fiche d'une marque : identité, durée type des shifts (travail + pause = présence), sites associés. Chaque section s'enregistre à part,
+ *  avec un message clair ; la durée type s'applique aux NOUVELLES animations, et aux existantes seulement sur choix explicite. */
+function BrandSettingsModal({ brand, groups, month, canEdit, onClose, onSaved }: { brand: BrandRow | null; groups: string[]; month: string; canEdit: boolean; onClose: () => void; onSaved: (msg: string) => void }) {
+  const toast = useToast();
+  const [name, setName] = useState(""); const [group, setGroup] = useState("");
+  const [work, setWork] = useState(480); const [brk, setBrk] = useState(60);
+  const [busy, setBusy] = useState(false); const [e, setE] = useState("");
+  const code = brand ? encodeURIComponent(brand.code) : "";
+  const impact = useApi<{ animations: { id: string; site: string; start: string; end: string; break_minutes: number; work_minutes: number; new_end: string }[] }>(brand ? `/catalog/brands/${code}/duration-impact?month=${month}` : null);
+  const assoc = useApi<{ sites: { site: string; name: string; archived: boolean; animations: number }[]; others: { site: string; name: string }[] }>(brand ? `/catalog/brands/${code}/sites?month=${month}` : null);
+  const [pick, setPick] = useState<string[]>([]);
+  const [unlink, setUnlink] = useState<{ site: string; name: string; detail?: { animations: { start: string; end: string; headcount: number }[]; message: string } } | null>(null);
+  useEffect(() => { if (brand) { setName(brand.name); setGroup(brand.group_code ?? ""); setWork(brand.work_minutes ?? 480); setBrk(brand.shift_break_minutes ?? 60); setE(""); setPick([]); setUnlink(null); } }, [brand?.code]); // eslint-disable-line react-hooks/exhaustive-deps
+  if (!brand) return null;
+  async function act(f: () => Promise<unknown>, msg: string, after?: () => void) {
+    setBusy(true); setE("");
+    try { await f(); onSaved(msg); impact.reload(); assoc.reload(); after?.(); } catch (x) { setE(err(x)); toast.push(err(x), "bad"); } finally { setBusy(false); }
+  }
+  const presence = work + brk;
+  const durationDirty = work !== (brand.work_minutes ?? 480) || brk !== (brand.shift_break_minutes ?? 60);
+  const incoherent = brk >= work ? "La pause doit être plus courte que la durée de travail." : presence > 14 * 60 ? "Présence de plus de 14 h : durée incohérente." : "";
+  const workOpts = WORK_OPTIONS.includes(work) ? WORK_OPTIONS : [...WORK_OPTIONS, work].sort((a, b) => a - b);
+  const brkOpts = BREAK_OPTIONS.includes(brk) ? BREAK_OPTIONS : [...BREAK_OPTIONS, brk].sort((a, b) => a - b);
+  async function removeSite(site: string, nm: string, confirm = false) {
+    setBusy(true); setE("");
+    try {
+      const r = await api<{ message: string }>(`/catalog/brands/${code}/sites/${encodeURIComponent(site)}?from_month=${month}${confirm ? "&confirm=true" : ""}`, { method: "DELETE" });
+      setUnlink(null); onSaved(r.message); assoc.reload(); impact.reload();
+    } catch (x) {
+      const d = x instanceof ApiError ? (x.detail as { code?: string; animations?: { start: string; end: string; headcount: number }[]; message?: string } | undefined) : undefined;
+      if (d && d.code === "needs_confirmation") setUnlink({ site, name: nm, detail: { animations: d.animations ?? [], message: d.message ?? "" } });
+      else { setE(err(x)); toast.push(err(x), "bad"); }
+    } finally { setBusy(false); }
+  }
+  return (
+    <Modal open onClose={() => !busy && onClose()} title={`Paramètres — ${brand.name}`} description={`Code stable : ${brand.code}. Les modifications s'enregistrent section par section.`}>
+      <div className="stack" data-testid="brand-settings">
+        <fieldset className="sheet-section"><legend className="h2">Identité</legend>
+          <div className="row" style={{ alignItems: "flex-end" }}>
+            <Field label="Nom de la marque">{(p) => <Input {...p} value={name} disabled={!canEdit} maxLength={200} onChange={(ev) => setName(ev.target.value)} />}</Field>
+            <Field label="Groupe">{(p) => <Select {...p} value={group} disabled={!canEdit} onChange={(ev) => setGroup(ev.target.value)}><option value="">Aucun</option>{[...new Set([...groups, ...(brand.group_code ? [brand.group_code] : [])])].map((g) => <option key={g} value={g}>{g}</option>)}</Select>}</Field>
+            {canEdit && <Button disabled={busy || !name.trim() || (name.trim() === brand.name && group === (brand.group_code ?? ""))}
+              onClick={() => act(() => api(`/catalog/brands/${code}`, { method: "PATCH", json: { name: name.trim(), group_code: group } }), `Marque « ${name.trim()} » enregistrée.`)}>Enregistrer</Button>}
+          </div>
+        </fieldset>
+        <fieldset className="sheet-section" data-testid="brand-duration"><legend className="h2">Durée des shifts</legend>
+          <div className="row" style={{ alignItems: "flex-end" }}>
+            <Field label="Durée de travail">{(p) => <Select {...p} value={work} disabled={!canEdit} onChange={(ev) => setWork(Number(ev.target.value))}>{workOpts.map((m) => <option key={m} value={m}>{fmtDuration(m)}</option>)}</Select>}</Field>
+            <Field label="Durée de pause">{(p) => <Select {...p} value={brk} disabled={!canEdit} onChange={(ev) => setBrk(Number(ev.target.value))}>{brkOpts.map((m) => <option key={m} value={m}>{m} min</option>)}</Select>}</Field>
+            <div className="stack" style={{ gap: 2 }}><span className="label">Durée de présence</span><strong className="num" data-testid="presence-total">{fmtDuration(presence)}</strong></div>
+          </div>
+          <p className="help" data-testid="presence-formula">{fmtDuration(work)} de travail + {brk} min de pause = <strong>{fmtDuration(presence)} de présence</strong> (ex. 09:00–{endFor("09:00", work / 60, brk)}). Seul le travail ({fmtDuration(work)}) est compté dans les heures et les plafonds.</p>
+          {incoherent && <Callout kind="bad">{incoherent}</Callout>}
+          {canEdit && <div className="row"><Button variant="primary" disabled={busy || !durationDirty || !!incoherent}
+            onClick={() => act(() => api(`/catalog/brands/${code}`, { method: "PATCH", json: { work_minutes: work, shift_break_minutes: brk } }), `Durée type de ${brand.name} : ${fmtDuration(work)} + ${brk} min de pause = ${fmtDuration(presence)} de présence (nouvelles animations).`)}>Enregistrer la durée</Button></div>}
+          <p className="help">Utilisée pour les nouvelles animations de cette marque. Les animations et les plannings existants ne sont pas modifiés automatiquement.</p>
+          {(impact.data?.animations.length ?? 0) > 0 && !durationDirty && (
+            <Callout kind="warn" title={`${impact.data!.animations.length} animation(s) ont une autre durée`}>
+              <ul style={{ margin: 0, paddingLeft: "1.1rem" }}>{impact.data!.animations.map((x) => <li key={x.id}>{x.site} : {x.start}–{x.end} ({fmtDuration(x.work_minutes)} + {x.break_minutes} min) → {x.start}–{x.new_end}</li>)}</ul>
+              {canEdit && <div className="row" style={{ marginTop: "var(--sp-2)" }}><Button disabled={busy} onClick={() => act(() => api(`/catalog/brands/${code}/apply-duration`, { method: "POST", json: { from_month: month } }), `Durée appliquée aux animations de ${brand.name} à partir de ${monthLabel(month)} ; les mois précédents ne changent pas.`)}>Appliquer à partir de {monthLabel(month)}</Button></div>}
+              <p className="help" style={{ margin: "var(--sp-1) 0 0" }}>Nouvelle version des animations à partir de ce mois : les mois précédents et les plannings déjà enregistrés restent inchangés.</p>
+            </Callout>)}
+        </fieldset>
+        <fieldset className="sheet-section" data-testid="brand-sites"><legend className="h2">Sites associés</legend>
+          {!assoc.data ? <div className="skeleton" style={{ height: "4rem" }} aria-hidden="true" /> : assoc.data.sites.length === 0 ? <p className="muted">Aucun site associé.</p> : (
+            <ul className="stack" style={{ listStyle: "none", margin: 0, padding: 0, gap: "var(--sp-1)" }} aria-label={`Sites de ${brand.name}`}>{assoc.data.sites.map((x) => (
+              <li key={x.site} className="row spread"><span><strong>{x.name}</strong> <span className="faint">{x.animations} animation(s) en {monthLabel(month)}</span>{x.archived && <Badge>Archivé</Badge>}</span>
+                {canEdit && <Button size="sm" variant="ghost" disabled={busy} aria-label={`Retirer ${x.name} de ${brand.name}`} onClick={() => removeSite(x.site, x.name)}>Retirer</Button>}</li>))}</ul>)}
+          {unlink?.detail && (
+            <Callout kind="warn" title={`Retirer ${unlink.name} de ${brand.name} ?`}>
+              <p style={{ margin: 0 }}>{unlink.detail.message}</p>
+              <ul style={{ margin: "var(--sp-1) 0 0", paddingLeft: "1.1rem" }}>{unlink.detail.animations.map((a, i) => <li key={i}>{a.start}–{a.end}, {a.headcount} personne(s)</li>)}</ul>
+              <p className="help" style={{ margin: "var(--sp-1) 0 0" }}>Le site lui-même n&apos;est pas supprimé (suppression d&apos;un site : sous-onglet « Sites »).</p>
+              <div className="row modal-actions"><Button onClick={() => setUnlink(null)} disabled={busy}>Annuler</Button><Button variant="danger" disabled={busy} onClick={() => removeSite(unlink.site, unlink.name, true)}>Retirer et arrêter à partir de {monthLabel(month)}</Button></div>
+            </Callout>)}
+          {canEdit && (assoc.data?.others.length ?? 0) > 0 && (
+            <div className="stack" style={{ gap: "var(--sp-1)" }}>
+              <span className="label">Associer des sites existants</span>
+              <ul className="check-list" aria-label="Sites à associer">{assoc.data!.others.map((x) => (
+                <li key={x.site}><label className="row"><input type="checkbox" checked={pick.includes(x.site)} onChange={(ev) => setPick(ev.target.checked ? [...pick, x.site] : pick.filter((y) => y !== x.site))} />{x.name}</label></li>))}</ul>
+              <div className="row"><Button disabled={busy || !pick.length} onClick={() => act(() => api(`/catalog/brands/${code}/sites`, { method: "POST", json: { site_codes: pick } }), `${pick.length} site(s) associé(s) à ${brand.name}.`, () => setPick([]))}>Associer {pick.length || ""}</Button></div>
+            </div>)}
+        </fieldset>
+        {e && <Callout kind="bad">{e}</Callout>}
+        <div className="row modal-actions"><Button onClick={onClose} disabled={busy}>Fermer</Button></div>
+      </div>
+    </Modal>
+  );
+}
+
+/** Suppression d'un site ou d'une marque : conséquences affichées d'abord. Avec un historique, seule l'archive est possible (l'historique
+ *  reste intact) ; sans historique, double confirmation avant la suppression définitive de la configuration liée. */
+function DeleteModal({ target, month, onClose, onDone }: { target: { kind: "site" | "brand"; code: string; name: string } | null; month: string; onClose: () => void; onDone: (msg: string) => void }) {
+  type Preview = Record<string, number | boolean | string> & { has_history: boolean; archived: boolean };
+  const path = target ? `/catalog/${target.kind === "site" ? "sites" : "brands"}/${encodeURIComponent(target.code)}` : "";
+  const pv = useApi<Preview>(target ? `${path}/deletion-preview` : null);
+  const [step, setStep] = useState(0); const [busy, setBusy] = useState(false); const [e, setE] = useState("");
+  useEffect(() => { setStep(0); setE(""); }, [target?.code]);
+  if (!target) return null;
+  const what = target.kind === "site" ? "le site" : "la marque";
+  const d = pv.data;
+  const n = (k: string) => Number(d?.[k] ?? 0);
+  const history = d ? [n("shifts") && `${n("shifts")} shift(s) planifié(s)`, n("allocations") && `${n("allocations")} imputation(s) d'heures`, n("time_entries") && `${n("time_entries")} relevé(s) d'heures`,
+    n("missions") && `${n("missions")} mission(s)`, n("integrations") && `${n("integrations")} intégration(s)`, n("shared_animations") && `${n("shared_animations")} animation(s) partagée(s)`,
+    n("archives") && `${n("archives")} archive(s) de planning`, n("versions") && `${n("versions")} version(s) enregistrée(s)`].filter(Boolean) as string[] : [];
+  const config = d ? [n("animations") && `${n("animations")} animation(s)`, n("exceptions") && `${n("exceptions")} exception(s)`, n("budgets") && `${n("budgets")} budget(s)`,
+    n("brands") && `${n("brands")} association(s) à des marques`, n("sites") && `${n("sites")} association(s) à des sites`, n("employees") && `${n("employees")} autorisation(s) de collaborateurs`].filter(Boolean) as string[] : [];
+  async function go(f: () => Promise<{ message?: string } | unknown>, msg: string) {
+    setBusy(true); setE("");
+    try { const r = await f() as { message?: string } | undefined; onDone(r?.message ?? msg); } catch (x) { setE(err(x)); } finally { setBusy(false); }
+  }
+  return (
+    <Modal open onClose={() => !busy && onClose()} variant="confirm" title={`Supprimer ${what} « ${target.name} » ?`} description="Les conséquences sont vérifiées avant toute suppression.">
+      <div className="stack" data-testid="catalog-delete">
+        {!d ? <div className="skeleton" style={{ height: "4rem" }} aria-hidden="true" /> : d.has_history ? (
+          <Callout kind="warn" title="Suppression définitive impossible : historique à protéger">
+            <ul style={{ margin: 0, paddingLeft: "1.1rem" }}>{history.map((x) => <li key={x}>{x}</li>)}</ul>
+            <p className="help" style={{ margin: "var(--sp-1) 0 0" }}>Archivez {what} : il ou elle ne sera plus proposé(e) à partir de {monthLabel(month)}, et l&apos;historique (plannings, heures, archives) reste intact.</p>
+          </Callout>
+        ) : (
+          <Callout kind={step ? "bad" : "info"} title={step ? "Confirmez la suppression définitive" : "Aucun historique : suppression définitive possible"}>
+            {config.length ? <><p style={{ margin: 0 }}>Seront aussi supprimés :</p><ul style={{ margin: 0, paddingLeft: "1.1rem" }}>{config.map((x) => <li key={x}>{x}</li>)}</ul></> : <p style={{ margin: 0 }}>Aucune donnée liée.</p>}
+            {step === 1 && <p style={{ margin: "var(--sp-1) 0 0" }}><strong>Cette action est irréversible.</strong></p>}
+          </Callout>
+        )}
+        {e && <Callout kind="bad">{e}</Callout>}
+        <div className="row modal-actions">
+          <Button onClick={onClose} disabled={busy} autoFocus>Annuler</Button>
+          {d && (d.has_history || step === 0) && !d.archived && <Button disabled={busy} onClick={() => go(() => api(path, { method: "PATCH", json: { archived_from: month } }), `« ${target.name} » archivé(e) à partir de ${monthLabel(month)} ; l'historique est conservé.`)}>Archiver plutôt</Button>}
+          {d && !d.has_history && step === 0 && <Button variant="danger" disabled={busy} onClick={() => setStep(1)}>Supprimer définitivement…</Button>}
+          {d && !d.has_history && step === 1 && <Button variant="danger" disabled={busy} aria-busy={busy} onClick={() => go(() => api(path, { method: "DELETE" }), `« ${target.name} » supprimé(e).`)}>Oui, supprimer définitivement</Button>}
+        </div>
+      </div>
+    </Modal>
+  );
+}
+
+function SiteCard({ site, month, brands, canEdit, run, onDelete }: { site: SiteRow; month: string; brands: BrandRow[]; canEdit: boolean; run: (f: () => Promise<unknown>, msg: string) => Promise<void>; onDelete: () => void }) {
   const [name, setName] = useState(site.name);
   const [adding, setAdding] = useState(false);
   const active = brands.filter((b) => !b.archived);
@@ -100,6 +264,7 @@ function SiteCard({ site, month, brands, canEdit, run }: { site: SiteRow; month:
       {site.archived ? <Badge>Archivé depuis {monthLabel(site.archived_from!.slice(0, 7))}</Badge> : <Badge tone="ok">Actif</Badge>}
       {canEdit && (site.archived ? <Button size="sm" onClick={() => run(() => api(`/catalog/sites/${encodeURIComponent(site.code)}`, { method: "PATCH", json: { archived_from: "" } }), `${site.name} réactivé.`)}>Réactiver</Button>
         : <Button size="sm" onClick={() => run(() => api(`/catalog/sites/${encodeURIComponent(site.code)}`, { method: "PATCH", json: { archived_from: month } }), `${site.name} archivé à partir de ${monthLabel(month)} (les mois précédents restent intacts).`)}>Archiver à partir de {monthLabel(month)}</Button>)}
+      {canEdit && <Button size="sm" variant="danger" onClick={onDelete}>Supprimer</Button>}
     </div>}>
       <div className="stack">
         {canEdit && (
@@ -250,12 +415,15 @@ function DayLength({ start, end, brk, onEnd }: { start: string; end: string; brk
 }
 
 function NewAnimation({ site, brands, month, onCancel, onDone, run }: { site: SiteRow; brands: BrandRow[]; month: string; onCancel: () => void; onDone: () => void; run: (f: () => Promise<unknown>, msg: string) => Promise<void> }) {
-  const [v, setV] = useState({ brand_code: brands[0]?.code ?? "", start: "09:00", end: "18:00", break_minutes: 60, weekdays: [0, 1, 2, 3, 4, 5, 6], headcount: 1, mandatory: true });
+  // marques associées à ce site d'abord ; durée type de la marque proposée (travail + pause = présence), modifiable
+  const ordered = [...brands].sort((x, y) => Number((y.sites ?? []).includes(site.code)) - Number((x.sites ?? []).includes(site.code)));
+  const typed = (b: BrandRow | undefined, start: string) => ({ break_minutes: b?.shift_break_minutes ?? 60, end: endFor(start, (b?.work_minutes ?? 480) / 60, b?.shift_break_minutes ?? 60) });
+  const [v, setV] = useState(() => ({ brand_code: ordered[0]?.code ?? "", start: "09:00", ...typed(ordered[0], "09:00"), weekdays: [0, 1, 2, 3, 4, 5, 6], headcount: 1, mandatory: true }));
   return (
     <form className="surface-2 stack" style={{ padding: "var(--sp-4)" }} aria-label={`Nouvelle animation — ${site.name}`}
       onSubmit={(e) => { e.preventDefault(); void run(() => api("/catalog/animations", { method: "POST", json: { site_code: site.code, ...v, from_month: month } }), `Animation ajoutée sur ${site.name} à partir de ${monthLabel(month)}.`).then(onDone); }}>
       <div className="row" style={{ alignItems: "flex-end" }}>
-        <Field label="Marque">{(p) => <Select {...p} value={v.brand_code} onChange={(e) => setV({ ...v, brand_code: e.target.value })}>{brands.map((b) => <option key={b.code} value={b.code}>{b.name}</option>)}</Select>}</Field>
+        <Field label="Marque">{(p) => <Select {...p} value={v.brand_code} onChange={(e) => setV({ ...v, brand_code: e.target.value, ...typed(brands.find((b) => b.code === e.target.value), v.start) })}>{ordered.map((b) => <option key={b.code} value={b.code}>{b.name}{(b.sites ?? []).includes(site.code) ? "" : " (non associée à ce site)"}</option>)}</Select>}</Field>
         <Field label="Début">{(p) => <Input {...p} type="time" value={v.start} onChange={(e) => setV({ ...v, start: e.target.value })} />}</Field>
         <Field label="Fin">{(p) => <Input {...p} type="time" value={v.end} onChange={(e) => setV({ ...v, end: e.target.value })} />}</Field>
         <Field label="Pause (min)">{(p) => <Input {...p} type="number" min={0} max={240} value={v.break_minutes} onChange={(e) => setV({ ...v, break_minutes: Number(e.target.value) || 0 })} style={{ width: "6rem" }} />}</Field>

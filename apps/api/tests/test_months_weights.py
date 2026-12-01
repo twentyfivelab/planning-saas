@@ -213,7 +213,7 @@ def test_transfer_is_atomic_when_something_fails_midway(t, monkeypatch):
         raise RuntimeError("panne simulée après la modification")
     monkeypatch.setattr(ms, "audit", boom)
     try:
-        r = o.post(f"/periods/{t['jan']}/manual-assign", json={"employee_id": t["emps"][code]["id"], "shift_id": a["shift_id"], "force": True})
+        r = o.post(f"/periods/{t['jan']}/manual-assign", json={"employee_id": t["emps"][code]["id"], "shift_id": a["shift_id"], "force": True, "reason": "essai"})
         assert r.status_code == 500
     except RuntimeError:
         pass
@@ -229,9 +229,9 @@ def test_concurrent_modification_is_detected_and_never_double_assigns(t):
     other = next(c for c, e in t["emps"].items() if c not in (code, "sabrina") and e["name"] != a["employee"] and all(b in e["brands"] for b in a["allocations"])
                  and e["id"] not in {x["employee_id"] for x in sched(o, t["jan"]) if x["day"] == a["day"]})
     seen = a["employee_id"]  # deux managers voient le même titulaire
-    ok = o.post(f"/periods/{t['jan']}/manual-assign", json={"employee_id": t["emps"][code]["id"], "shift_id": a["shift_id"], "expected_from": seen, "force": True})
+    ok = o.post(f"/periods/{t['jan']}/manual-assign", json={"employee_id": t["emps"][code]["id"], "shift_id": a["shift_id"], "expected_from": seen, "force": True, "reason": "essai"})
     assert ok.status_code == 200
-    stale = t["planner"].post(f"/periods/{t['jan']}/manual-assign", json={"employee_id": t["emps"][other]["id"], "shift_id": a["shift_id"], "expected_from": seen, "force": True})
+    stale = t["planner"].post(f"/periods/{t['jan']}/manual-assign", json={"employee_id": t["emps"][other]["id"], "shift_id": a["shift_id"], "expected_from": seen, "force": True, "reason": "essai"})
     assert stale.status_code == 409 and stale.json()["detail"]["code"] == "stale"
     holders = [x for x in sched(o, t["jan"]) if x["shift_id"] == a["shift_id"]]
     assert len(holders) == 1 and holders[0]["employee"] == t["emps"][code]["name"]

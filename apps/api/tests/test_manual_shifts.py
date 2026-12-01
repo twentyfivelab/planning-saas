@@ -228,7 +228,7 @@ def test_deplacement_meme_jour_sans_double_affectation(t):
     r = assign(t, code, a["shift_id"], force=True)  # même avec une dérogation : refusé, le choix « Déplacer » est exigé
     assert r.status_code == 409 and r.json()["detail"]["code"] == "needs_move" and r.json()["detail"]["move"]["shift_id"] == holder["shift_id"]
     assert sched(t) == rows  # rien n'a changé
-    r = assign(t, code, a["shift_id"], move_same_day=True, force=True)
+    r = assign(t, code, a["shift_id"], move_same_day=True, force=True, reason="remplacement de dernière minute")
     assert r.status_code == 200, r.text
     assert [v["shift_id"] for v in r.json()["vacated"]] == [holder["shift_id"]]
     after = sched(t)

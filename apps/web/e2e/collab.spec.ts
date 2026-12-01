@@ -18,7 +18,9 @@ const label = (iso: string) => `${DOW[(new Date(iso + "T12:00:00Z").getUTCDay() 
 const near = (rows: Row[], name: string, day: string) => rows.some((x) => x.employee === name && Math.abs(Number(x.day.slice(8)) - Number(day.slice(8))) <= 1);
 
 async function manager2(browser: Browser) {
-  const ctx = await browser.newContext({ storageState: { cookies: [], origins: [] } });
+  // même mois affiché que la session principale (données de démonstration de novembre 2026), quel que soit le jour réel
+  const ctx = await browser.newContext({ storageState: { cookies: [], origins: [{ origin: new URL(process.env.WEB_URL ?? "http://localhost:3000").origin,
+    localStorage: [{ name: "planning:month", value: process.env.E2E_MONTH ?? "2026-11" }] }] } });
   const r = await ctx.request.post(`${API}/auth/login`, { data: { email: EMAIL2, password: process.env.E2E_PASSWORD } });
   expect(r.ok(), `connexion de ${EMAIL2}`).toBe(true);
   return ctx;

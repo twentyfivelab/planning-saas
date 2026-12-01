@@ -155,7 +155,22 @@ class Brand(TenantOwned, Base):
     cobranding: Mapped[Any] = mapped_column(JSONB, default=list, server_default="[]")
     # volumes de base PAR SITE (minutes par mois) : préremplis dans chaque NOUVEAU mois, comme `base_budget_minutes` pour la marque entière
     base_site_budgets: Mapped[Any] = mapped_column(JSONB, default=dict, server_default="{}")
-    __table_args__ = (UniqueConstraint("tenant_id", "code"),)
+    # durée type d'un shift de la marque : travail effectif + pause = présence (8 h + 60 min = 9 h, ex. 9 h–18 h). Valeurs proposées pour les
+    # NOUVELLES animations ; les animations et plannings existants ne changent que sur application explicite, à partir d'un mois.
+    work_minutes: Mapped[int] = mapped_column(Integer, default=480, server_default="480")
+    shift_break_minutes: Mapped[int] = mapped_column(Integer, default=60, server_default="60")
+    __table_args__ = (UniqueConstraint("tenant_id", "code"),
+                      CheckConstraint("work_minutes BETWEEN 60 AND 720 AND work_minutes % 15 = 0", name="ck_brand_work_minutes"),
+                      CheckConstraint("shift_break_minutes BETWEEN 0 AND 180 AND shift_break_minutes % 5 = 0", name="ck_brand_break_minutes"),
+                      CheckConstraint("work_minutes + shift_break_minutes <= 840", name="ck_brand_presence"))
+
+
+class BrandSite(TenantOwned, Base):
+    """Association explicite marque ↔ site (sites où la marque peut être animée). La retirer ne supprime ni le site ni l'historique."""
+    __tablename__ = "brand_sites"
+    brand_code: Mapped[str] = mapped_column(String(64))
+    site_code: Mapped[str] = mapped_column(String(32))
+    __table_args__ = (UniqueConstraint("tenant_id", "brand_code", "site_code"),)
 
 
 class Skill(TenantOwned, Base):

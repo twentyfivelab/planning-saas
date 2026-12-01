@@ -15,4 +15,9 @@ export default async function globalSetup(_: FullConfig) {
   if (!res.ok()) throw new Error(`Connexion e2e impossible (${res.status()})`);
   await api.storageState({ path: file });
   await api.dispose();
+  // mois affiché à l'ouverture : celui des données de démonstration (novembre 2026), quel que soit le jour réel de l'exécution ;
+  // sans cela, l'application ouvre le mois en cours et les tests dépendraient de la date du jour
+  const state = JSON.parse(fs.readFileSync(file, "utf8"));
+  state.origins = [{ origin: new URL(process.env.WEB_URL ?? "http://localhost:3000").origin, localStorage: [{ name: "planning:month", value: process.env.E2E_MONTH ?? "2026-11" }] }];
+  fs.writeFileSync(file, JSON.stringify(state));
 }

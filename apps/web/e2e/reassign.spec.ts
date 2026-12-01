@@ -25,6 +25,17 @@ function restOk(all: A[], id: string) {
     || at(target.day, target.end) + 11 * 3600000 <= at(x.day, x.start));
 }
 
+// vue « Jour » et dates relatives : parcours écrits pour le 17/11/2026 (données de démonstration) ; horloge du navigateur fixée à cette date
+test.beforeEach(async ({ page }) => { await page.clock.setFixedTime(new Date("2026-11-17T10:00:00+01:00")); });
+
+/** Le serveur lui-même ne signale AUCUNE alerte si `id` prend le shift visé (même contrôle qu'à l'enregistrement). */
+async function clean(page: Page, id: string): Promise<boolean> {
+  const r = await page.request.get(`${API}/periods/${periodId}/day-shifts?day=${target.day}&employee_id=${id}`);
+  const rows = (await r.json()).shifts as { shift_id: string; slot_key: string; issues: unknown[] }[];
+  const row = rows.find((x) => x.slot_key === target.slot_key);
+  return !!row && row.issues.length === 0;
+}
+
 test.beforeAll(async ({ browser }) => {
   const ctx = await browser.newContext({ storageState: "e2e/.auth/state.json" });
   const page = await ctx.newPage();
@@ -35,8 +46,10 @@ test.beforeAll(async ({ browser }) => {
   // remplaçant autorisé, libre ce jour-là et avec de la marge sous le plafond mensuel de 176 h (sinon le remplacement est refusé, à juste titre)
   const used = (id: string) => all.filter((a) => a.employee_id === id).reduce((s, a) => s + ((a as unknown as { effective_minutes: number }).effective_minutes ?? 0), 0);
   const eff = (target as unknown as { effective_minutes: number }).effective_minutes ?? 480;
-  other = emps.find((e) => e.id !== target.employee_id && !(e as unknown as { deleted_at?: string | null }).deleted_at && (e as unknown as { brands: Record<string, string> }).brands["Ploom GVA3"]
-    && !all.some((a) => a.employee_id === e.id && a.day === target.day) && used(e.id) + eff <= 176 * 60 && restOk(all, e.id))!;
+  const pre = emps.filter((e) => e.id !== target.employee_id && !(e as unknown as { deleted_at?: string | null }).deleted_at && (e as unknown as { brands: Record<string, string> }).brands["Ploom GVA3"]
+    && !all.some((a) => a.employee_id === e.id && a.day === target.day) && used(e.id) + eff <= 176 * 60 && restOk(all, e.id));
+  for (const e of pre) if (await clean(page, e.id)) { other = e; break; } // aucune alerte côté serveur : le remplacement direct est possible
+  expect(other, "un remplaçant sans aucune alerte pour ce shift").toBeTruthy();
   await ctx.close();
 });
 test.afterEach(async ({ page }) => { if ((await owner(page)) !== target.employee_id) await force(page, target.employee_id); });

@@ -1,0 +1,137 @@
+import { expect, test, type Page } from "@playwright/test";
+import { getJson } from "./api";
+
+// Onglet « Sites et marques » : sous-onglets, gestion des sites et des marques, fiche d'une marque (durée type, sites associés),
+// suppression protégée. Données fictives créées puis supprimées par le test ; les sites existants ne sont jamais modifiés.
+test.skip(!process.env.E2E_EMAIL, "E2E_EMAIL non défini");
+test.describe.configure({ mode: "serial" });
+const j = (page: Page, path: string) => getJson(page, path);
+const ID = Date.now().toString(36).slice(-5);
+const SITE = `Site essai ${ID}`, SITE2 = `Site essai bis ${ID}`, BRAND = `Marque essai ${ID}`;
+type Cat = { sites: { code: string; name: string }[]; brands: { code: string; name: string; work_minutes: number; shift_break_minutes: number; sites: string[] }[] };
+const cat = async (page: Page) => (await j(page, "/catalog")) as Cat;
+const tab = (page: Page, n: "Sites" | "Marques") => page.getByRole("tablist", { name: "Sites et marques" }).getByRole("tab", { name: new RegExp(`^${n}`) });
+
+async function open(page: Page) {
+  await page.goto("/catalog"); await page.waitForLoadState("networkidle");
+  await expect(tab(page, "Sites")).toHaveAttribute("aria-selected", "true");
+}
+
+test("sous-onglets « Sites » et « Marques » : navigation simple", async ({ page }) => {
+  await open(page);
+  await expect(page.getByRole("button", { name: "Ajouter le site" })).toBeVisible();
+  await expect(page.getByTestId("site-rules")).toBeVisible(); // réglages des sites, dans « Sites »
+  await tab(page, "Marques").click();
+  await expect(tab(page, "Marques")).toHaveAttribute("aria-selected", "true");
+  await expect(page.getByRole("table", { name: "Marques" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Ajouter le site" })).toBeHidden();
+});
+
+test("sites : ajout, modification, suppression confirmée", async ({ page }) => {
+  await open(page);
+  for (const n of [SITE, SITE2]) {
+    await page.getByLabel("Nom du site").fill(n); await page.getByRole("button", { name: "Ajouter le site" }).click();
+    await expect(page.getByText(`Site « ${n} » créé.`)).toBeVisible();
+  }
+  const card = page.locator("section", { hasText: SITE2 }).first();
+  await card.getByLabel("Nom affiché").fill(`${SITE2} renommé`);
+  await card.getByRole("button", { name: "Renommer" }).click();
+  await expect(page.getByText(`Site renommé en « ${SITE2} renommé ».`)).toBeVisible();
+  await expect.poll(async () => (await cat(page)).sites.some((s) => s.name === `${SITE2} renommé`)).toBe(true);
+  await page.locator("section", { hasText: `${SITE2} renommé` }).first().getByRole("button", { name: "Supprimer" }).click();
+  const dlg = page.getByTestId("catalog-delete");
+  await expect(dlg).toContainText("Aucun historique");
+  await dlg.getByRole("button", { name: "Supprimer définitivement…" }).click();
+  await expect(dlg).toContainText("irréversible");
+  await dlg.getByRole("button", { name: "Oui, supprimer définitivement" }).click();
+  await expect(page.getByText(/supprimé, avec 0 animation/)).toBeVisible();
+  await expect.poll(async () => (await cat(page)).sites.some((s) => s.name.startsWith(SITE2))).toBe(false);
+});
+
+test("site avec historique : suppression refusée et expliquée, l'archivage est proposé (rien n'est modifié en annulant)", async ({ page }) => {
+  await open(page);
+  const gva3 = page.locator("section", { hasText: "Site · GVA3" }).first();
+  await gva3.getByRole("button", { name: "Supprimer" }).click();
+  const dlg = page.getByTestId("catalog-delete");
+  await expect(dlg).toContainText("Suppression définitive impossible : historique à protéger");
+  await expect(dlg).toContainText("shift(s) planifié(s)");
+  await expect(dlg.getByRole("button", { name: /Supprimer définitivement/ })).toHaveCount(0);
+  await expect(dlg.getByRole("button", { name: "Archiver plutôt" })).toBeVisible();
+  await dlg.getByRole("button", { name: "Annuler" }).click();
+  expect((await cat(page)).sites.some((s) => s.code === "GVA3")).toBe(true);
+});
+
+test("marque : ajout, fiche (8 h + 60 min = 9 h de présence), durée modifiée, sites associés, suppression", async ({ page }) => {
+  await open(page);
+  await tab(page, "Marques").click();
+  await page.getByLabel("Nom de la marque (ou marque + boutique)").fill(BRAND);
+  await page.getByRole("button", { name: "Ajouter la marque" }).click();
+  await expect(page.getByText(`Marque « ${BRAND} » créée.`)).toBeVisible();
+  const later = page.getByTestId("integration-modal").getByRole("button", { name: "Décider plus tard" });
+  if (await later.waitFor({ timeout: 4000 }).then(() => true).catch(() => false)) await later.click(); // plannings existants : décider plus tard
+  const row = page.getByRole("table", { name: "Marques" }).getByRole("row").filter({ hasText: BRAND });
+  await expect(row).toContainText("8 h + 60 min");
+  await row.getByRole("button", { name: "Paramètres" }).click();
+  const fiche = page.getByTestId("brand-settings");
+  // durée par défaut : 8 h de travail + 60 min de pause = 9 h de présence
+  await expect(fiche.getByLabel("Durée de travail")).toHaveValue("480");
+  await expect(fiche.getByLabel("Durée de pause")).toHaveValue("60");
+  await expect(fiche.getByTestId("presence-total")).toHaveText("9 h");
+  await expect(fiche.getByTestId("presence-formula")).toContainText("8 h de travail + 60 min de pause = 9 h de présence (ex. 09:00–18:00)");
+  // durée modifiée : 7 h 30 + 45 min = 8 h 15
+  await fiche.getByLabel("Durée de travail").selectOption("450");
+  await fiche.getByLabel("Durée de pause").selectOption("45");
+  await expect(fiche.getByTestId("presence-total")).toHaveText("8 h 15");
+  await fiche.getByRole("button", { name: "Enregistrer la durée" }).click();
+  await expect(page.getByText(/Durée type de .* 7 h 30 \+ 45 min de pause = 8 h 15 de présence/)).toBeVisible();
+  await expect.poll(async () => (await cat(page)).brands.find((b) => b.name === BRAND)?.work_minutes).toBe(450);
+  // identité
+  await fiche.getByLabel("Nom de la marque").fill(`${BRAND} bis`);
+  await fiche.getByRole("button", { name: "Enregistrer", exact: true }).click();
+  await expect(page.getByText(`Marque « ${BRAND} bis » enregistrée.`)).toBeVisible();
+  // sites associés : deux sites existants, puis retrait de l'un (l'association seulement)
+  const sites = fiche.getByTestId("brand-sites");
+  const siteCode = (await cat(page)).sites.find((s) => s.name === SITE)!.code;
+  await sites.getByRole("list", { name: "Sites à associer" }).getByLabel(SITE, { exact: true }).check();
+  await sites.getByRole("list", { name: "Sites à associer" }).getByLabel("GVA9", { exact: true }).check();
+  await sites.getByRole("button", { name: /^Associer 2/ }).click();
+  await expect(page.getByText(/2 site\(s\) associé\(s\)/)).toBeVisible();
+  await expect(sites.getByRole("list", { name: /^Sites de / })).toContainText(SITE);
+  await expect(sites.getByRole("list", { name: "Sites à associer" }).getByLabel(SITE, { exact: true })).toHaveCount(0); // jamais en double
+  await sites.getByRole("button", { name: new RegExp(`^Retirer GVA9 de `) }).click();
+  await expect(page.getByText(/GVA9 retiré de/)).toBeVisible();
+  await expect.poll(async () => (await cat(page)).brands.find((b) => b.name === `${BRAND} bis`)?.sites).toEqual([siteCode]);
+  expect((await cat(page)).sites.some((s) => s.code === "GVA9")).toBe(true); // le site GVA9 existe toujours
+  await fiche.getByRole("button", { name: "Fermer" }).click();
+  // nouvelle animation : la durée type de la marque est proposée (09:00 + 7 h 30 + 45 min = 17:15, pause 45 min)
+  await tab(page, "Sites").click();
+  const card = page.locator("section", { hasText: SITE }).filter({ hasNot: page.getByText(`${SITE2}`) }).first();
+  await card.getByRole("button", { name: "Ajouter une animation" }).click();
+  const form = card.getByRole("form", { name: `Nouvelle animation — ${SITE}` });
+  await expect(form.getByLabel("Marque")).toHaveValue((await cat(page)).brands.find((b) => b.name === `${BRAND} bis`)!.code);
+  await expect(form.getByLabel("Fin")).toHaveValue("17:15");
+  await expect(form.getByLabel("Pause (min)")).toHaveValue("45");
+  await form.getByRole("button", { name: "Annuler" }).click();
+  // suppression de la marque (aucun historique) : double confirmation
+  await tab(page, "Marques").click();
+  await page.getByRole("table", { name: "Marques" }).getByRole("row").filter({ hasText: `${BRAND} bis` }).getByRole("button", { name: "Supprimer" }).click();
+  const dlg = page.getByTestId("catalog-delete");
+  await expect(dlg).toContainText("Aucun historique");
+  await expect(dlg).toContainText("1 association(s) à des sites");
+  await dlg.getByRole("button", { name: "Supprimer définitivement…" }).click();
+  await dlg.getByRole("button", { name: "Oui, supprimer définitivement" }).click();
+  await expect(page.getByText(/Marque « .* » supprimée/)).toBeVisible();
+  await expect.poll(async () => (await cat(page)).brands.some((b) => b.name.startsWith(BRAND))).toBe(false);
+});
+
+test.afterAll(async ({ browser }) => {
+  // nettoyage des données d'essai restantes (site principal de l'essai), sans toucher aux autres
+  const ctx = await browser.newContext({ storageState: "e2e/.auth/state.json" });
+  const page = await ctx.newPage();
+  const API = process.env.API_URL ?? "http://localhost:8000";
+  const H = { "X-CSRF-Token": (await j(page, "/auth/me")).csrf_token as string };
+  const c = await cat(page);
+  for (const b of c.brands.filter((x) => x.name.startsWith(BRAND))) await page.request.delete(`${API}/catalog/brands/${encodeURIComponent(b.code)}`, { headers: H });
+  for (const s of c.sites.filter((x) => x.name.startsWith(SITE))) await page.request.delete(`${API}/catalog/sites/${encodeURIComponent(s.code)}`, { headers: H });
+  await ctx.close();
+});

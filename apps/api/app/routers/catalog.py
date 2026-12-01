@@ -61,6 +61,9 @@ def catalog(month: Optional[str] = None, ctx: Ctx = Depends(require("referential
             "valid_from": r.valid_from.isoformat() if r.valid_from else None, "valid_to": r.valid_to.isoformat() if r.valid_to else None,
             "shared_schedule": uses.get(r.template_id, 0) > 1, "hypothesis": t.is_hypothesis,
             "exceptions": [_exc_view(x, t) for x in exc_by_code.get(r.code, []) if (r.valid_from is None or r.valid_from <= x.day) and (r.valid_to is None or x.day <= r.valid_to)]})
+    assoc: dict = {}
+    for x in ctx.db.scalars(select(m.BrandSite)):
+        assoc.setdefault(x.brand_code, set()).add(x.site_code)
     n_auth: dict = {}
     both: dict = {}  # personnes autorisées pour les DEUX marques d'un couple (seules à pouvoir tenir un shift commun)
     for e in ctx.db.scalars(select(m.Employee).where(m.Employee.active.is_(True), m.Employee.deleted_at.is_(None))):
@@ -76,7 +79,8 @@ def catalog(month: Optional[str] = None, ctx: Ctx = Depends(require("referential
             "brands": [{"code": b.code, "name": b.name, "group_code": b.group_code, "base_budget_minutes": b.base_budget_minutes, "archived_from": b.archived_from.isoformat() if b.archived_from else None,
                         "archived": bool(b.archived_from and first and b.archived_from <= first), "authorized_employees": n_auth.get(b.code, 0),
                         "cobranding": _cobranding_view(b, brands, ref, both), "base_site_budgets": b.base_site_budgets or {},
-                        "sites": sorted({s for s, lst in anim.items() for a in lst if b.code in [x["code"] for x in a["brands"]]})}
+                        "sites": sorted(assoc.get(b.code, set()) | {s for s, lst in anim.items() for a in lst if b.code in [x["code"] for x in a["brands"]]}),
+                        "work_minutes": b.work_minutes, "shift_break_minutes": b.shift_break_minutes}
                        for b in sorted(brands.values(), key=lambda x: (x.group_code or "~", x.name))]}
 
 
@@ -201,6 +205,9 @@ class BrandPatch(BaseModel):
     base_budget_hours: Optional[float] = Field(None, ge=0, le=10000)
     clear_base_budget: bool = False
     base_site_hours: Optional[dict] = None  # {site: heures | None} : volumes de base PAR SITE (None retire le volume de ce site)
+    # durée type d'un shift de la marque : travail effectif + pause = présence (nouvelles animations ; l'existant ne change pas en silence)
+    work_minutes: Optional[int] = Field(None, ge=60, le=720)
+    shift_break_minutes: Optional[int] = Field(None, ge=0, le=180)
 
 
 @router.patch("/catalog/brands/{code}")
@@ -228,14 +235,28 @@ def patch_brand(code: str, body: BrandPatch, ctx: Ctx = Depends(require("referen
                 cur[site] = round(float(hours) * 60)
         before["base_site_budgets"] = dict(b.base_site_budgets or {})
         b.base_site_budgets = cur
+    if body.work_minutes is not None or body.shift_break_minutes is not None:
+        work = body.work_minutes if body.work_minutes is not None else b.work_minutes
+        brk = body.shift_break_minutes if body.shift_break_minutes is not None else b.shift_break_minutes
+        if work % 15 or brk % 5:
+            raise HTTPException(422, "Durée de travail par pas de 15 min, pause par pas de 5 min.")
+        if work + brk > 14 * 60:
+            raise HTTPException(422, f"Présence de {(work + brk) / 60:g} h : au-delà de 14 h, la durée est incohérente.")
+        if brk >= work:
+            raise HTTPException(422, "La pause doit être plus courte que la durée de travail.")
+        before.update(work_minutes=b.work_minutes, shift_break_minutes=b.shift_break_minutes)
+        b.work_minutes, b.shift_break_minutes = work, brk
     if body.name is not None:
+        if not body.name.strip():
+            raise HTTPException(422, "Le nom de la marque ne peut pas être vide.")
         b.name = body.name.strip()
     if body.group_code is not None:
         b.group_code = body.group_code or None
     if body.archived_from is not None:
         b.archived_from = parse_month(body.archived_from) if body.archived_from else None
     audit(ctx, "catalog.brand_update", "brand", b.id, {"code": code, "before": before, "after": body.model_dump(exclude_none=True)})
-    return {"code": b.code, "name": b.name, "group_code": b.group_code, "base_budget_minutes": b.base_budget_minutes}
+    return {"code": b.code, "name": b.name, "group_code": b.group_code, "base_budget_minutes": b.base_budget_minutes,
+            "work_minutes": b.work_minutes, "shift_break_minutes": b.shift_break_minutes}
 
 
 def _tag(start: time, end: time) -> str:
@@ -298,6 +319,8 @@ def create_animation(body: AnimationIn, ctx: Ctx = Depends(require("referential.
                               mandatory=body.mandatory, headcount=body.headcount, valid_from=first)
     ctx.db.add(r)
     ctx.db.flush()
+    from .catalog_admin import ensure_association
+    ensure_association(ctx, body.brand_code, body.site_code)  # la marque est désormais associée à ce site
     audit(ctx, "catalog.animation_create", "requirement", r.id, {"site": body.site_code, "brand": body.brand_code, "start": body.start, "end": body.end,
                                                                  "weekdays": body.weekdays, "headcount": body.headcount, "from": first.isoformat()})
     return {"id": str(r.id), "code": r.code}

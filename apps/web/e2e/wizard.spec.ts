@@ -123,6 +123,8 @@ test("2-5. janvier 2027 : effectif (Zaki décoché), exception de jours, indispo
     await ed.getByLabel("Nom du site").fill(SITE); await ed.getByRole("button", { name: "Ajouter le site" }).click();
     const card = ed.locator("section", { hasText: `Site · ${SITE.toUpperCase().replace(/ /g, "-")}` });
     await expect(card).toBeVisible();
+    const tab = (n: "Sites" | "Marques") => ed.getByRole("tab", { name: new RegExp(`^${n}`) }).click(); // sous-onglets de « Sites et marques »
+    await tab("Marques");
     await ed.getByLabel("Nom de la marque (ou marque + boutique)").fill(BRAND); await ed.getByRole("button", { name: "Ajouter la marque" }).click();
     await expect(ed.getByRole("cell", { name: BRAND }).first()).toBeVisible();
     // nouvelle marque : si un planning existant est concerné, la fenêtre d'intégration le propose ; ici, « Décider plus tard » (rien n'est modifié)
@@ -132,6 +134,7 @@ test("2-5. janvier 2027 : effectif (Zaki décoché), exception de jours, indispo
       await integ.getByRole("button", { name: "Décider plus tard" }).click();
       await expect(integ).toBeHidden();
     }
+    await tab("Sites");
     await card.getByRole("button", { name: "Ajouter une animation" }).click();
     const form = card.getByRole("form", { name: `Nouvelle animation — ${SITE}` });
     await form.getByLabel("Marque").selectOption(BRAND);
@@ -139,6 +142,7 @@ test("2-5. janvier 2027 : effectif (Zaki décoché), exception de jours, indispo
     await form.getByLabel("Personnes nécessaires").fill("2");
     await form.getByRole("button", { name: "Ajouter l'animation" }).click();
     await expect(card.getByRole("table", { name: `Animations de ${SITE}` })).toContainText(BRAND);
+    await tab("Marques");
     const brandRow = ed.getByRole("row").filter({ has: page.getByText(BRAND, { exact: true }) }).last();
     await brandRow.getByRole("button", { name: "Collaborateurs et priorités" }).click();
     const au = page.getByRole("dialog", { name: `Collaborateurs et priorités — ${BRAND}` });
@@ -151,6 +155,7 @@ test("2-5. janvier 2027 : effectif (Zaki décoché), exception de jours, indispo
     await expect.poll(async () => ((await j(page, "/employees")) as { name: string; brands: Record<string, string> }[]).find((e) => e.name === "Kristina")!.brands[BRAND]).toBe("secondary");
     await au.getByTestId("brand-team").getByRole("button", { name: "Fermer" }).click();
     await expect(au).toBeHidden();
+    await tab("Sites");
     await ed.getByLabel("Nom du site").focus();
     await page.keyboard.press("Escape"); // fermeture au clavier (Échap)
     await expect(ed).toBeHidden();

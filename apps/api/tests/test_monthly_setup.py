@@ -72,7 +72,7 @@ def test_2_roster_defaults_to_all_active_and_exclusion_is_month_only(t):
     assert not [a for a in sched(o, dec) if a["employee"] == "Zaki"]  # aucun shift en décembre
     assert [a for a in sched(o, t["nov"]) if a["employee"] == "Zaki"] == nov_zaki  # novembre intact
     a = next(x for x in sched(o, dec) if not x["locked"])
-    d = o.post(f"/periods/{dec}/manual-assign", json={"employee_id": zaki, "shift_id": a["shift_id"], "force": True})
+    d = o.post(f"/periods/{dec}/manual-assign", json={"employee_id": zaki, "shift_id": a["shift_id"], "force": True, "reason": "essai"})
     assert d.status_code == 409 and any(i["code"] == "EXCLUDED_FROM_PERIOD" and i["level"] == "blocking" for i in d.json()["detail"]["issues"])
     assert o.get(f"/periods/{dec}/readiness").json()["employees"]["excluded"] == ["Zaki"]
 
@@ -203,7 +203,7 @@ def test_7_editing_a_generated_month_keeps_everything_else(t):
     comp = o.get(f"/periods/{dec}/compatibility").json()
     assert a["assignment_id"] in comp["flagged_assignment_ids"]
     assert {x["assignment_id"]: x["employee"] for x in sched(o, dec)} == before  # rien de régénéré automatiquement
-    r = o.post(f"/periods/{dec}/manual-assign", json={"employee_id": to["id"], "shift_id": a["shift_id"], "force": True})
+    r = o.post(f"/periods/{dec}/manual-assign", json={"employee_id": to["id"], "shift_id": a["shift_id"], "force": True, "reason": "essai"})
     assert r.status_code == 200
     after = {x["assignment_id"]: x["employee"] for x in sched(o, dec)}
     assert after[a["assignment_id"]] == to["name"] and sum(1 for k in before if before[k] != after.get(k)) == 1

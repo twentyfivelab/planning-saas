@@ -49,6 +49,7 @@ test("nouvelle marque : saisie manuelle, suivi de couverture persistant, placeme
   let code = ""; let empId = "";
   try {
     await page.goto("/catalog"); await page.waitForLoadState("networkidle");
+    await page.getByRole("tab", { name: /^Marques/ }).click(); // sous-onglet « Marques »
     await page.getByLabel("Nom de la marque (ou marque + boutique)").fill(name);
     await page.getByRole("button", { name: "Ajouter la marque" }).click();
     const integ = page.getByTestId("integration-modal");
@@ -210,6 +211,7 @@ test("recalcul d'une nouvelle marque : guidage vers « Sites et marques », budg
     const rowsBefore = await rows(page, jan);
     const versionsBefore = ((await j(page, `/periods/${jan}/versions`)) as { id: string }[]).map((v) => v.id).sort();
     await page.goto("/catalog"); await page.waitForLoadState("networkidle");
+    await page.getByRole("tab", { name: /^Marques/ }).click(); // sous-onglet « Marques »
     await page.getByLabel("Nom de la marque (ou marque + boutique)").fill(name);
     await page.getByRole("button", { name: "Ajouter la marque" }).click();
     const integ = page.getByTestId("integration-modal");
