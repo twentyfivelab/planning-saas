@@ -79,7 +79,8 @@ def catalog(month: Optional[str] = None, ctx: Ctx = Depends(require("referential
             "brands": [{"code": b.code, "name": b.name, "group_code": b.group_code, "base_budget_minutes": b.base_budget_minutes, "archived_from": b.archived_from.isoformat() if b.archived_from else None,
                         "archived": bool(b.archived_from and first and b.archived_from <= first), "authorized_employees": n_auth.get(b.code, 0),
                         "cobranding": _cobranding_view(b, brands, ref, both), "base_site_budgets": b.base_site_budgets or {},
-                        "sites": sorted(assoc.get(b.code, set()) | {s for s, lst in anim.items() for a in lst if b.code in [x["code"] for x in a["brands"]]}),
+                        "sites": sorted(assoc.get(b.code, set())),  # associations explicites uniquement
+                        "animation_sites": sorted({s for s, lst in anim.items() for a in lst if b.code in [x["code"] for x in a["brands"]]}),
                         "work_minutes": b.work_minutes, "shift_break_minutes": b.shift_break_minutes}
                        for b in sorted(brands.values(), key=lambda x: (x.group_code or "~", x.name))]}
 

@@ -135,3 +135,47 @@ test.afterAll(async ({ browser }) => {
   for (const s of c.sites.filter((x) => x.name.startsWith(SITE))) await page.request.delete(`${API}/catalog/sites/${encodeURIComponent(s.code)}`, { headers: H });
   await ctx.close();
 });
+
+test("« Retirer » ne supprime que l'association ; l'arrêt des animations est une action distincte, avec date d'effet et conséquences", async ({ page }) => {
+  const API = process.env.API_URL ?? "http://localhost:8000";
+  const H = { "X-CSRF-Token": (await j(page, "/auth/me")).csrf_token as string };
+  const site = `Site retrait ${ID}`, brand = `Marque retrait ${ID}`;
+  expect((await page.request.post(`${API}/catalog/sites`, { headers: H, data: { name: site } })).ok()).toBe(true);
+  expect((await page.request.post(`${API}/catalog/brands`, { headers: H, data: { name: brand } })).ok()).toBe(true);
+  const c0 = await cat(page);
+  const sc = c0.sites.find((s) => s.name === site)!.code, bc = c0.brands.find((b) => b.name === brand)!.code;
+  expect((await page.request.post(`${API}/catalog/animations`, { headers: H, data: { site_code: sc, brand_code: bc, start: "09:00", end: "18:00", weekdays: [0, 1, 2, 3, 4], headcount: 1, from_month: "2027-05" } })).ok()).toBe(true);
+  const anims = async () => ((await j(page, "/catalog?month=2027-06")) as { sites: { code: string; animations: { id: string; start: string; end: string; valid_to: string | null }[] }[] }).sites.find((s) => s.code === sc)!.animations;
+  const before = await anims();
+  try {
+    await open(page);
+    await tab(page, "Marques").click();
+    await page.getByRole("table", { name: "Marques" }).getByRole("row").filter({ hasText: brand }).getByRole("button", { name: "Paramètres" }).click();
+    const sites = page.getByTestId("brand-settings").getByTestId("brand-sites");
+    await expect(sites.getByRole("list", { name: /^Sites de / })).toContainText(site); // associé à la création de l'animation
+    await sites.getByRole("button", { name: `Retirer ${site} de ${brand}` }).click();
+    await expect(page.getByText(`${site} retiré de ${brand} (association uniquement).`)).toBeVisible();
+    await expect.poll(async () => (await cat(page)).brands.find((b) => b.code === bc)!.sites).toEqual([]);
+    expect(await anims()).toEqual(before); // animation et configuration inchangées
+    // action distincte, depuis les animations en cours sur des sites non associés
+    const unl = sites.getByRole("list", { name: "Sites non associés avec animations" });
+    await expect(unl).toContainText(`${site} : 1 animation(s) en cours`);
+    await unl.getByRole("button", { name: "Arrêter les animations…" }).click();
+    const stop = page.getByTestId("stop-animations");
+    await stop.getByLabel("Date d'effet (à partir du 1er du mois)").selectOption("2027-06");
+    await expect(stop).toContainText("1 animation(s) s'arrêteront le 1er juin 2027");
+    await expect(stop).toContainText("Dernier jour conservé : 31.05.2027");
+    await stop.getByRole("button", { name: "Annuler" }).click();
+    expect(await anims()).toEqual(before); // annuler : rien n'est modifié
+    await unl.getByRole("button", { name: "Arrêter les animations…" }).click();
+    await page.getByTestId("stop-animations").getByLabel("Date d'effet (à partir du 1er du mois)").selectOption("2027-06");
+    await page.getByTestId("stop-animations").getByRole("button", { name: "Arrêter à partir de Juin 2027" }).click();
+    await expect(page.getByText(/1 animation\(s\) de .* arrêtée\(s\) à partir du 01\/06\/2027/)).toBeVisible();
+    await expect.poll(anims).toEqual([]);
+    const may = ((await j(page, "/catalog?month=2027-05")) as { sites: { code: string; animations: unknown[] }[] }).sites.find((s) => s.code === sc)!.animations;
+    expect(may).toHaveLength(1); // mai 2027 conservé
+  } finally {
+    await page.request.delete(`${API}/catalog/brands/${encodeURIComponent(bc)}`, { headers: H });
+    await page.request.delete(`${API}/catalog/sites/${encodeURIComponent(sc)}`, { headers: H });
+  }
+});

@@ -204,10 +204,14 @@ def brand_sites(code: str, month: Optional[str] = None, ctx: Ctx = Depends(requi
         s = sites.get(sc)
         anim = [r for r in ctx.db.scalars(select(m.StaffingRequirement).where(m.StaffingRequirement.site_code == sc,
                                                                               text("staffing_requirements.allocations ? :c")).params(c=code)) if _in_month(r, first)]
-        rows.append({"site": sc, "name": s.name if s else sc, "archived": bool(s and s.archived_from and s.archived_from <= first), "animations": len(anim)})
+        rows.append({"site": sc, "name": s.name if s else sc, "archived": bool(s and s.archived_from and s.archived_from <= first), "animations": len(anim),
+                     "running": len({r.code for r in _running(ctx, code, sc, first)})})  # en vigueur à partir de ce mois, à venir comprises
     others = [{"site": s.code, "name": s.name} for s in sorted(sites.values(), key=lambda x: x.name)
               if s.code not in mine and not (s.archived_from and s.archived_from <= first)]
-    return {"brand": b.code, "name": b.name, "sites": rows, "others": others}
+    unlinked = sorted({r.site_code for r in ctx.db.scalars(select(m.StaffingRequirement).where(text("staffing_requirements.allocations ? :c")).params(c=code))
+                       if r.site_code not in mine and (r.valid_to is None or r.valid_to >= first)})
+    return {"brand": b.code, "name": b.name, "sites": rows, "others": others,
+            "unlinked": [{"site": sc, "name": sites[sc].name if sc in sites else sc, "animations": len({r.code for r in _running(ctx, code, sc, first)})} for sc in unlinked]}
 
 
 class SitesIn(BaseModel):
@@ -236,24 +240,59 @@ def add_brand_sites(code: str, body: SitesIn, ctx: Ctx = Depends(require("refere
 
 
 @router.delete("/catalog/brands/{code}/sites/{site}")
-def remove_brand_site(code: str, site: str, from_month: Optional[str] = None, confirm: bool = False, ctx: Ctx = Depends(require("referential.write"))):
-    """Retire l'association (le site n'est pas supprimé). Si des animations de la marque y sont encore en vigueur, les conséquences sont
-    affichées d'abord ; après confirmation, elles s'arrêtent À PARTIR du mois choisi (mois précédents et shifts enregistrés conservés)."""
+def remove_brand_site(code: str, site: str, ctx: Ctx = Depends(require("referential.write"))):
+    """Retire UNIQUEMENT l'association marque ↔ site : ni le site, ni les animations, ni leur configuration ne sont modifiés.
+    Les animations encore en vigueur sur ce site sont signalées ; les arrêter est une action distincte (`stop-animations`)."""
     b, s = _brand(ctx, code), _site(ctx, site)
     row = ctx.db.scalar(select(m.BrandSite).where(m.BrandSite.brand_code == code, m.BrandSite.site_code == site))
     if row is None:
         raise HTTPException(404, f"{s.name} n'est pas associé à {b.name}.")
-    first = parse_month(from_month) if from_month else date.today().replace(day=1)
-    running = _running(ctx, code, site, first)
-    if running and not confirm:
-        t = {x.id: x for x in ctx.db.scalars(select(m.ShiftTemplate).where(m.ShiftTemplate.id.in_({r.template_id for r in running})))}
-        raise HTTPException(409, detail={"code": "needs_confirmation", "from_month": first.isoformat()[:7],
-                                         "animations": [{"start": t[r.template_id].start_time.isoformat()[:5], "end": t[r.template_id].end_time.isoformat()[:5],
-                                                         "headcount": r.headcount or 1} for r in running],
-                                         "message": f"{len(running)} animation(s) de {b.name} à {s.name} seront arrêtées à partir de ce mois. "
+    running = len({r.code for r in _running(ctx, code, site, date.today().replace(day=1))})  # animations distinctes (pas leurs versions)
+    ctx.db.delete(row)
+    ctx.db.flush()
+    audit(ctx, "catalog.brand_sites_remove", "brand", b.id, {"code": code, "site": site, "running_animations_kept": running})
+    return {"removed": site, "running_animations": running,
+            "message": f"{s.name} retiré de {b.name} (association uniquement)."
+                       + (f" {running} animation(s) en cours y restent actives : pour les arrêter, utilisez « Arrêter les animations »." if running else "")}
+
+
+def _stop_rows(ctx: Ctx, code: str, site: str, first: date) -> list:
+    rows = _running(ctx, code, site, first)
+    t = {x.id: x for x in ctx.db.scalars(select(m.ShiftTemplate).where(m.ShiftTemplate.id.in_({r.template_id for r in rows} or {None})))}
+    return [{"id": str(r.id), "start": t[r.template_id].start_time.isoformat()[:5], "end": t[r.template_id].end_time.isoformat()[:5],
+             "headcount": r.headcount or 1, "weekdays": sorted(r.weekdays or []),
+             "valid_from": r.valid_from.isoformat()[:7] if r.valid_from else None} for r in rows]
+
+
+@router.get("/catalog/brands/{code}/sites/{site}/stop-preview")
+def stop_preview(code: str, site: str, from_month: str, ctx: Ctx = Depends(require("referential.read"))):
+    """Conséquences d'un arrêt des animations de la marque sur ce site à partir d'un mois (rien n'est modifié)."""
+    b, s = _brand(ctx, code), _site(ctx, site)
+    first = parse_month(from_month)
+    rows = _stop_rows(ctx, code, site, first)
+    return {"brand": b.name, "site": s.name, "from_month": first.isoformat()[:7], "last_day_kept": (first - timedelta(days=1)).isoformat(), "animations": rows}
+
+
+class StopIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    from_month: str
+    confirm: bool = False
+
+
+@router.post("/catalog/brands/{code}/sites/{site}/stop-animations")
+def stop_animations(code: str, site: str, body: StopIn, ctx: Ctx = Depends(require("referential.write"))):
+    """Action DISTINCTE du retrait d'association : arrête les animations de la marque sur ce site À PARTIR d'un mois (date d'effet : le
+    1er du mois). Les mois précédents, leurs shifts et les plannings enregistrés ne changent pas ; l'association n'est pas modifiée."""
+    b, s = _brand(ctx, code), _site(ctx, site)
+    first = parse_month(body.from_month)
+    rows = _running(ctx, code, site, first)
+    if not rows:
+        raise HTTPException(404, f"Aucune animation de {b.name} à {s.name} en vigueur à partir de ce mois.")
+    if not body.confirm:
+        raise HTTPException(409, detail={"code": "needs_confirmation", "animations": _stop_rows(ctx, code, site, first),
+                                         "message": f"{len({r.code for r in rows})} animation(s) de {b.name} à {s.name} s'arrêteront le {first:%d/%m/%Y}. "
                                                     "Les mois précédents et leurs shifts restent intacts."})
-    ended = 0
-    for r in running:
+    for r in rows:
         if r.valid_from is not None and r.valid_from >= first:
             for x in ctx.db.scalars(select(m.RequirementException).where(m.RequirementException.requirement_code == r.code,
                                                                          m.RequirementException.day >= first)):
@@ -261,12 +300,11 @@ def remove_brand_site(code: str, site: str, from_month: Optional[str] = None, co
             ctx.db.delete(r)
         else:
             r.valid_to = first - timedelta(days=1)
-        ended += 1
-    ctx.db.delete(row)
     ctx.db.flush()
-    audit(ctx, "catalog.brand_sites_remove", "brand", b.id, {"code": code, "site": site, "from": first.isoformat(), "animations_ended": ended})
-    return {"removed": site, "animations_ended": ended,
-            "message": f"{s.name} retiré de {b.name}" + (f" ; {ended} animation(s) arrêtée(s) à partir de ce mois." if ended else ".")}
+    audit(ctx, "catalog.brand_site_animations_stop", "brand", b.id, {"code": code, "site": site, "from": first.isoformat(), "animations": len(rows)})
+    n = len({r.code for r in rows})
+    return {"stopped": n, "message": f"{n} animation(s) de {b.name} à {s.name} arrêtée(s) à partir du {first:%d/%m/%Y} ; "
+                                              "les mois précédents ne changent pas."}
 
 
 # ------------------------------------------------------------------------------------------------------------------ durée type d'une marque

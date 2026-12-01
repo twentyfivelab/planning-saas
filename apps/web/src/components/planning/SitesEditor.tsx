@@ -4,7 +4,7 @@ import { Badge, Button, Callout, Card, EmptyState, Field, Input, Select } from "
 import { Modal } from "@/components/ui/Modal";
 import { useToast } from "@/components/ui/Toast";
 import { useApi } from "@/components/hooks";
-import { api, ApiError } from "@/lib/api";
+import { api } from "@/lib/api";
 import { brandColor } from "@/lib/brand";
 import { invalidate } from "@/lib/invalidate";
 import { monthLabel } from "@/lib/months";
@@ -17,7 +17,7 @@ type Exc = { day: string; kind: "cancel" | "change" | "add"; label: string; note
 type Animation = { id: string; code: string; brands: { code: string; name: string }[]; cobranded?: boolean; exceptions?: Exc[]; start: string; end: string; break_minutes: number; weekdays: number[]; headcount: number; mandatory: boolean; valid_from: string | null; valid_to: string | null; shared_schedule: boolean; hypothesis: boolean };
 type SiteRow = { code: string; name: string; archived: boolean; archived_from: string | null; animations: Animation[] };
 type Cobranding = { partner: string | null; partner_name: string | null; share: number; since: string | null; authorized_both: number | null; history: { from: string; partner: string | null; share: number }[] };
-type BrandRow = { code: string; name: string; group_code: string | null; archived: boolean; archived_from: string | null; authorized_employees: number; base_budget_minutes?: number | null; cobranding?: Cobranding; base_site_budgets?: Record<string, number>; sites?: string[]; work_minutes?: number; shift_break_minutes?: number };
+type BrandRow = { code: string; name: string; group_code: string | null; archived: boolean; archived_from: string | null; authorized_employees: number; base_budget_minutes?: number | null; cobranding?: Cobranding; base_site_budgets?: Record<string, number>; sites?: string[]; animation_sites?: string[]; work_minutes?: number; shift_break_minutes?: number };
 type Catalog = { month: string | null; sites: SiteRow[]; brands: BrandRow[] };
 const DOW = ["Lun", "Mar", "Mer", "Jeu", "Ven", "Sam", "Dim"];
 
@@ -86,7 +86,7 @@ export function SitesEditor({ month, canEdit, siteExtras }: { month: string; can
                     <td data-label="Durée type" className="nowrap">{fmtDuration(b.work_minutes ?? 480)} + {b.shift_break_minutes ?? 60} min</td>
                     <td data-label="Sites"><div className="row">{(b.sites ?? []).map((x) => <Badge key={x}>{x}</Badge>)}{!(b.sites ?? []).length && <span className="faint">Aucun</span>}</div></td>
                     <td data-label="Budget de base"><BaseBudget b={b} canEdit={canEdit && !b.archived} run={run} />
-                      {((b.sites ?? []).length > 1 || Object.keys(b.base_site_budgets ?? {}).length > 0) && <BaseSiteBudgets b={b} canEdit={canEdit && !b.archived} run={run} />}</td>
+                      {(new Set([...(b.sites ?? []), ...(b.animation_sites ?? [])]).size > 1 || Object.keys(b.base_site_budgets ?? {}).length > 0) && <BaseSiteBudgets b={b} canEdit={canEdit && !b.archived} run={run} />}</td>
                     <td data-label="Autorisés" className="num">{b.authorized_employees}</td>
                     <td data-label="Co-branding">{b.cobranding?.partner ? <Badge tone="info">avec {b.cobranding.partner_name} · {b.cobranding.share} %</Badge> : <span className="faint">—</span>}</td>
                     <td data-label="Statut">{b.archived ? <Badge>Archivée depuis {monthLabel(b.archived_from!.slice(0, 7))}</Badge> : <Badge tone="ok">Active</Badge>}</td>
@@ -127,10 +127,10 @@ function BrandSettingsModal({ brand, groups, month, canEdit, onClose, onSaved }:
   const [busy, setBusy] = useState(false); const [e, setE] = useState("");
   const code = brand ? encodeURIComponent(brand.code) : "";
   const impact = useApi<{ animations: { id: string; site: string; start: string; end: string; break_minutes: number; work_minutes: number; new_end: string }[] }>(brand ? `/catalog/brands/${code}/duration-impact?month=${month}` : null);
-  const assoc = useApi<{ sites: { site: string; name: string; archived: boolean; animations: number }[]; others: { site: string; name: string }[] }>(brand ? `/catalog/brands/${code}/sites?month=${month}` : null);
+  const assoc = useApi<{ sites: { site: string; name: string; archived: boolean; animations: number; running: number }[]; others: { site: string; name: string }[]; unlinked: { site: string; name: string; animations: number }[] }>(brand ? `/catalog/brands/${code}/sites?month=${month}` : null);
   const [pick, setPick] = useState<string[]>([]);
-  const [unlink, setUnlink] = useState<{ site: string; name: string; detail?: { animations: { start: string; end: string; headcount: number }[]; message: string } } | null>(null);
-  useEffect(() => { if (brand) { setName(brand.name); setGroup(brand.group_code ?? ""); setWork(brand.work_minutes ?? 480); setBrk(brand.shift_break_minutes ?? 60); setE(""); setPick([]); setUnlink(null); } }, [brand?.code]); // eslint-disable-line react-hooks/exhaustive-deps
+  const [stop, setStop] = useState<{ site: string; name: string } | null>(null); // arrêt des animations : action distincte du retrait
+  useEffect(() => { if (brand) { setName(brand.name); setGroup(brand.group_code ?? ""); setWork(brand.work_minutes ?? 480); setBrk(brand.shift_break_minutes ?? 60); setE(""); setPick([]); setStop(null); } }, [brand?.code]); // eslint-disable-line react-hooks/exhaustive-deps
   if (!brand) return null;
   async function act(f: () => Promise<unknown>, msg: string, after?: () => void) {
     setBusy(true); setE("");
@@ -141,17 +141,9 @@ function BrandSettingsModal({ brand, groups, month, canEdit, onClose, onSaved }:
   const incoherent = brk >= work ? "La pause doit être plus courte que la durée de travail." : presence > 14 * 60 ? "Présence de plus de 14 h : durée incohérente." : "";
   const workOpts = WORK_OPTIONS.includes(work) ? WORK_OPTIONS : [...WORK_OPTIONS, work].sort((a, b) => a - b);
   const brkOpts = BREAK_OPTIONS.includes(brk) ? BREAK_OPTIONS : [...BREAK_OPTIONS, brk].sort((a, b) => a - b);
-  async function removeSite(site: string, nm: string, confirm = false) {
-    setBusy(true); setE("");
-    try {
-      const r = await api<{ message: string }>(`/catalog/brands/${code}/sites/${encodeURIComponent(site)}?from_month=${month}${confirm ? "&confirm=true" : ""}`, { method: "DELETE" });
-      setUnlink(null); onSaved(r.message); assoc.reload(); impact.reload();
-    } catch (x) {
-      const d = x instanceof ApiError ? (x.detail as { code?: string; animations?: { start: string; end: string; headcount: number }[]; message?: string } | undefined) : undefined;
-      if (d && d.code === "needs_confirmation") setUnlink({ site, name: nm, detail: { animations: d.animations ?? [], message: d.message ?? "" } });
-      else { setE(err(x)); toast.push(err(x), "bad"); }
-    } finally { setBusy(false); }
-  }
+  // « Retirer » : l'association seulement (ni le site, ni les animations, ni leur configuration ne changent)
+  const removeSite = (site: string, nm: string) => act(() => api<{ message: string }>(`/catalog/brands/${code}/sites/${encodeURIComponent(site)}`, { method: "DELETE" }),
+    `${nm} retiré de ${brand.name} (association uniquement).`);
   return (
     <Modal open onClose={() => !busy && onClose()} title={`Paramètres — ${brand.name}`} description={`Code stable : ${brand.code}. Les modifications s'enregistrent section par section.`}>
       <div className="stack" data-testid="brand-settings">
@@ -185,14 +177,17 @@ function BrandSettingsModal({ brand, groups, month, canEdit, onClose, onSaved }:
           {!assoc.data ? <div className="skeleton" style={{ height: "4rem" }} aria-hidden="true" /> : assoc.data.sites.length === 0 ? <p className="muted">Aucun site associé.</p> : (
             <ul className="stack" style={{ listStyle: "none", margin: 0, padding: 0, gap: "var(--sp-1)" }} aria-label={`Sites de ${brand.name}`}>{assoc.data.sites.map((x) => (
               <li key={x.site} className="row spread"><span><strong>{x.name}</strong> <span className="faint">{x.animations} animation(s) en {monthLabel(month)}</span>{x.archived && <Badge>Archivé</Badge>}</span>
-                {canEdit && <Button size="sm" variant="ghost" disabled={busy} aria-label={`Retirer ${x.name} de ${brand.name}`} onClick={() => removeSite(x.site, x.name)}>Retirer</Button>}</li>))}</ul>)}
-          {unlink?.detail && (
-            <Callout kind="warn" title={`Retirer ${unlink.name} de ${brand.name} ?`}>
-              <p style={{ margin: 0 }}>{unlink.detail.message}</p>
-              <ul style={{ margin: "var(--sp-1) 0 0", paddingLeft: "1.1rem" }}>{unlink.detail.animations.map((a, i) => <li key={i}>{a.start}–{a.end}, {a.headcount} personne(s)</li>)}</ul>
-              <p className="help" style={{ margin: "var(--sp-1) 0 0" }}>Le site lui-même n&apos;est pas supprimé (suppression d&apos;un site : sous-onglet « Sites »).</p>
-              <div className="row modal-actions"><Button onClick={() => setUnlink(null)} disabled={busy}>Annuler</Button><Button variant="danger" disabled={busy} onClick={() => removeSite(unlink.site, unlink.name, true)}>Retirer et arrêter à partir de {monthLabel(month)}</Button></div>
+                {canEdit && <span className="row" style={{ flexWrap: "nowrap" }}>
+                  {x.running > 0 && <Button size="sm" disabled={busy} onClick={() => setStop({ site: x.site, name: x.name })}>Arrêter les animations…</Button>}
+                  <Button size="sm" variant="ghost" disabled={busy} aria-label={`Retirer ${x.name} de ${brand.name}`} onClick={() => removeSite(x.site, x.name)}>Retirer</Button></span>}</li>))}</ul>)}
+          <p className="help">« Retirer » supprime uniquement l&apos;association : le site, les animations et leur configuration ne changent pas. Arrêter des animations est une action distincte.</p>
+          {(assoc.data?.unlinked.length ?? 0) > 0 && (
+            <Callout kind="info" title="Animations en cours sur des sites non associés">
+              <ul style={{ margin: 0, paddingLeft: "1.1rem" }} aria-label="Sites non associés avec animations">{assoc.data!.unlinked.map((x) => (
+                <li key={x.site} className="row spread"><span>{x.name} : {x.animations} animation(s) en cours</span>
+                  {canEdit && x.animations > 0 && <Button size="sm" disabled={busy} onClick={() => setStop({ site: x.site, name: x.name })}>Arrêter les animations…</Button>}</li>))}</ul>
             </Callout>)}
+          {stop && <StopAnimations brand={brand} site={stop} month={month} onCancel={() => setStop(null)} onDone={(msg) => { setStop(null); onSaved(msg); assoc.reload(); impact.reload(); }} />}
           {canEdit && (assoc.data?.others.length ?? 0) > 0 && (
             <div className="stack" style={{ gap: "var(--sp-1)" }}>
               <span className="label">Associer des sites existants</span>
@@ -205,6 +200,36 @@ function BrandSettingsModal({ brand, groups, month, canEdit, onClose, onSaved }:
         <div className="row modal-actions"><Button onClick={onClose} disabled={busy}>Fermer</Button></div>
       </div>
     </Modal>
+  );
+}
+
+/** Arrêt des animations d'une marque sur un site : action DISTINCTE du retrait d'association. Date d'effet choisie (1er du mois),
+ *  conséquences listées avant confirmation ; les mois précédents, leurs shifts et l'association elle-même ne changent pas. */
+function StopAnimations({ brand, site, month, onCancel, onDone }: { brand: BrandRow; site: { site: string; name: string }; month: string; onCancel: () => void; onDone: (msg: string) => void }) {
+  const [from, setFrom] = useState(month);
+  const path = `/catalog/brands/${encodeURIComponent(brand.code)}/sites/${encodeURIComponent(site.site)}`;
+  const pv = useApi<{ animations: { id: string; start: string; end: string; headcount: number; weekdays: number[] }[]; last_day_kept: string }>(`${path}/stop-preview?from_month=${from}`);
+  const [busy, setBusy] = useState(false); const [e, setE] = useState("");
+  const months = Array.from({ length: 13 }, (_, i) => { const [y, m] = month.split("-").map(Number); const d = new Date(y, m - 1 + i, 1); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`; });
+  const n = pv.data?.animations.length ?? 0;
+  async function go() {
+    setBusy(true); setE("");
+    try { const r = await api<{ message: string }>(`${path}/stop-animations`, { method: "POST", json: { from_month: from, confirm: true } }); onDone(r.message); }
+    catch (x) { setE(err(x)); } finally { setBusy(false); }
+  }
+  return (
+    <div className="stack surface-2" style={{ padding: "var(--sp-3)" }} role="group" aria-label={`Arrêter les animations de ${brand.name} à ${site.name}`} data-testid="stop-animations">
+      <strong>Arrêter les animations de {brand.name} à {site.name}</strong>
+      <Field label="Date d'effet (à partir du 1er du mois)">{(p) => <Select {...p} value={from} onChange={(ev) => setFrom(ev.target.value)}>{months.map((m) => <option key={m} value={m}>{monthLabel(m)}</option>)}</Select>}</Field>
+      {!pv.data ? <div className="skeleton" style={{ height: "3rem" }} aria-hidden="true" /> : n === 0 ? <p className="muted">Aucune animation en vigueur à partir de {monthLabel(from)}.</p> : (
+        <Callout kind="warn" title={`${n} animation(s) s'arrêteront le 1er ${monthLabel(from).toLowerCase()}`}>
+          <ul style={{ margin: 0, paddingLeft: "1.1rem" }}>{pv.data.animations.map((a) => <li key={a.id}>{a.start}–{a.end}, {a.headcount} personne(s), {a.weekdays.map((d) => DOW[d]).join(" ")}</li>)}</ul>
+          <p className="help" style={{ margin: "var(--sp-1) 0 0" }}>Dernier jour conservé : {new Date(`${pv.data.last_day_kept}T12:00:00`).toLocaleDateString("fr-CH")}. Les mois précédents, leurs shifts et l&apos;association avec le site ne changent pas.</p>
+        </Callout>)}
+      {e && <Callout kind="bad">{e}</Callout>}
+      <div className="row modal-actions"><Button onClick={onCancel} disabled={busy}>Annuler</Button>
+        <Button variant="danger" disabled={busy || n === 0} aria-busy={busy} onClick={go}>Arrêter à partir de {monthLabel(from)}</Button></div>
+    </div>
   );
 }
 
@@ -481,7 +506,7 @@ function AuthorizeModal({ brand, onClose, onDone }: { brand: BrandRow | null; on
 /** Volumes de base PAR SITE d'une marque présente sur plusieurs sites (ex. Ploom : 720 h GVA3, 480 h GVA9) : préremplis dans chaque NOUVEAU
  *  mois, ajustables mois par mois dans la préparation du mois. Les mois déjà créés ne changent jamais. */
 function BaseSiteBudgets({ b, canEdit, run }: { b: BrandRow; canEdit: boolean; run: (f: () => Promise<unknown>, msg: string) => Promise<void> }) {
-  const sites = [...new Set([...(b.sites ?? []), ...Object.keys(b.base_site_budgets ?? {})])].sort();
+  const sites = [...new Set([...(b.sites ?? []), ...(b.animation_sites ?? []), ...Object.keys(b.base_site_budgets ?? {})])].sort();
   return (
     <div className="stack" style={{ gap: 2, marginTop: "var(--sp-1)" }} data-testid={`base-sites-${b.code}`}>
       <span className="label">Par site</span>

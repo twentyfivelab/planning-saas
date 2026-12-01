@@ -80,13 +80,26 @@ def test_associations_marque_site(t):
     assert o.delete("/catalog/brands/Alpha/sites/S3").status_code == 200  # sans animation : retrait direct
     assert [s["site"] for s in o.get("/catalog/brands/Alpha/sites").json()["sites"]] == ["S1", "S2"]
     assert any(s["code"] == "S3" for s in o.get("/catalog").json()["sites"])  # le site lui-même existe toujours
-    # site avec des animations en cours : conséquences d'abord, puis arrêt À PARTIR du mois choisi
-    r = o.delete("/catalog/brands/Alpha/sites/S1", params={"from_month": "2027-02"})
-    assert r.status_code == 409 and r.json()["detail"]["code"] == "needs_confirmation" and len(r.json()["detail"]["animations"]) == 1
-    assert [s["site"] for s in o.get("/catalog/brands/Alpha/sites").json()["sites"]] == ["S1", "S2"]  # rien n'a changé
-    r = o.delete("/catalog/brands/Alpha/sites/S1", params={"from_month": "2027-02", "confirm": True})
-    assert r.status_code == 200 and r.json()["animations_ended"] == 1
-    assert _anims(o, "S1", "2027-02") == [] and len(_anims(o, "S1", "2027-01")) == 1 and len(_anims(o, "S1", "2026-12")) == 1
+    # « Retirer » sur un site où la marque a des animations : l'association SEULEMENT, aucune animation arrêtée ni modifiée
+    before = {m_: _anims(o, "S1", m_) for m_ in ("2026-12", "2027-01", "2027-02", "2027-06")}
+    r = o.delete("/catalog/brands/Alpha/sites/S1")
+    assert r.status_code == 200 and r.json()["running_animations"] == 1 and "restent actives" in r.json()["message"]
+    assert [s["site"] for s in o.get("/catalog/brands/Alpha/sites").json()["sites"]] == ["S2"]
+    assert {m_: _anims(o, "S1", m_) for m_ in before} == before  # animations et configuration strictement inchangées
+    unl = o.get("/catalog/brands/Alpha/sites", params={"month": "2027-02"}).json()["unlinked"]
+    assert unl == [{"site": "S1", "name": "Site S1", "animations": 1}]  # signalées, arrêt possible séparément
+    # action DISTINCTE : arrêt des animations, conséquences et date d'effet d'abord
+    pv = o.get("/catalog/brands/Alpha/sites/S1/stop-preview", params={"from_month": "2027-02"}).json()
+    assert len(pv["animations"]) == 1 and pv["last_day_kept"] == "2027-01-31"
+    r = o.post("/catalog/brands/Alpha/sites/S1/stop-animations", json={"from_month": "2027-02"})
+    assert r.status_code == 409 and r.json()["detail"]["code"] == "needs_confirmation"
+    assert {m_: _anims(o, "S1", m_) for m_ in before} == before  # toujours rien de modifié
+    r = o.post("/catalog/brands/Alpha/sites/S1/stop-animations", json={"from_month": "2027-02", "confirm": True})
+    assert r.status_code == 200 and r.json()["stopped"] == 1
+    assert _anims(o, "S1", "2027-02") == [] and _anims(o, "S1", "2026-12") == before["2026-12"]
+    jan = _anims(o, "S1", "2027-01")  # janvier inchangé, sauf la date de fin de la version : 31/01, veille de la date d'effet
+    assert [{k: v for k, v in a.items() if k != "valid_to"} for a in jan] == [{k: v for k, v in a.items() if k != "valid_to"} for a in before["2027-01"]]
+    assert [a["valid_to"] for a in jan] == ["2027-01-31"]
 
 
 def test_suppression_d_un_site_protegee(t):
