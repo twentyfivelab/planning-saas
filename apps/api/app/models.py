@@ -174,7 +174,10 @@ class BrandGroup(TenantOwned, Base):
     __tablename__ = "brand_groups"
     code: Mapped[str] = mapped_column(String(64))
     name: Mapped[str] = mapped_column(String(200))
-    __table_args__ = (UniqueConstraint("tenant_id", "code"),)
+    # catégorie choisie pour le groupe lui-même : indépendante de celles de ses marques (aucune modification croisée automatique)
+    category: Mapped[Optional[str]] = mapped_column(String(16))
+    __table_args__ = (UniqueConstraint("tenant_id", "code"),
+                      CheckConstraint("category IS NULL OR category IN ('alcool','confiserie','tabac','cosmetiques','office','renfort')", name="ck_group_category"))
 
 
 class BrandSite(TenantOwned, Base):

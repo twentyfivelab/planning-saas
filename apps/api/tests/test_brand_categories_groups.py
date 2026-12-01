@@ -142,3 +142,25 @@ def test_separation_des_entreprises(t):
     c = other.get("/catalog").json()
     assert c["brands"] == [] and c["groups"] == []  # rien de l'autre entreprise n'est visible
     assert other.post("/catalog/groups/Mondelez/brands", json={"brand_codes": ["Milka"]}).status_code == 404
+
+
+def test_former_un_groupe_avec_sa_categorie_independante(t):
+    o = t["o"]
+    cats_before = {b["code"]: b["category"] for b in _cat(o)["brands"]}
+    r = o.post("/catalog/groups", json={"name": "Spiritueux", "category": "alcool", "brand_codes": ["Etter", "Jägermeister", "Lindt"]})
+    assert r.status_code == 201, r.text
+    g = next(x for x in _cat(o)["groups"] if x["name"] == "Spiritueux")
+    assert g["category"] == "alcool" and sorted(g["brands"]) == ["Etter", "Jägermeister", "Lindt"]
+    assert _brand(o, "Lindt")["category"] == "confiserie"  # rejoindre un groupe ne change pas la catégorie de la marque
+    assert o.patch("/catalog/groups/Spiritueux", json={"category": "renfort"}).status_code == 200  # catégorie du groupe modifiée
+    assert {b["code"]: b["category"] for b in _cat(o)["brands"]} == cats_before  # aucune marque modifiée
+    assert o.patch("/catalog/brands/Etter", json={"category": "office"}).status_code == 200  # catégorie d'une marque modifiée
+    assert next(x for x in _cat(o)["groups"] if x["name"] == "Spiritueux")["category"] == "renfort"  # le groupe ne change pas
+    assert o.patch("/catalog/brands/Etter", json={"category": "alcool"}).status_code == 200
+    assert o.patch("/catalog/groups/Spiritueux", json={"name": "Spiritueux et autres", "category": ""}).status_code == 200
+    g = next(x for x in _cat(o)["groups"] if x["code"] == "Spiritueux")
+    assert g["name"] == "Spiritueux et autres" and g["category"] is None and len(g["brands"]) == 3  # renommé, rattachements conservés
+    assert o.post("/catalog/groups", json={"name": "X", "category": "luxe"}).status_code == 422
+    assert o.post("/catalog/groups", json={"name": "Y", "brand_codes": ["Lindt", "Lindt"]}).status_code == 422
+    assert o.delete("/catalog/groups/Spiritueux", params={"confirm": True}).status_code == 200
+    assert _brand(o, "Lindt")["category"] == "confiserie" and _brand(o, "Lindt")["group_code"] is None  # marque conservée, catégorie intacte

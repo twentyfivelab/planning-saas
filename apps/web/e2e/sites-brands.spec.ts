@@ -237,3 +237,43 @@ test("catégorie et groupe : création, filtre, groupes dépliables, modificatio
     for (const x of c.groups.filter((y) => y.name === g)) await page.request.delete(`${API}/catalog/groups/${encodeURIComponent(x.code)}?confirm=true`, { headers: H });
   }
 });
+
+test("former un groupe : deux marques sélectionnées, nom et catégorie choisis, puis catégorie modifiée sans toucher aux marques", async ({ page }) => {
+  const API = process.env.API_URL ?? "http://localhost:8000";
+  const H = { "X-CSRF-Token": (await j(page, "/auth/me")).csrf_token as string };
+  const g = `Wella essai ${ID}`, a = `Wella marque ${ID}`, b = `OPI marque ${ID}`;
+  for (const n of [a, b]) expect((await page.request.post(`${API}/catalog/brands`, { headers: H, data: { name: n, category: "renfort" } })).ok()).toBe(true);
+  try {
+    await open(page);
+    await tab(page, "Marques").click();
+    const form = page.getByTestId("compose-group");
+    const list = form.getByRole("list", { name: "Marques du nouveau groupe" });
+    await list.getByLabel(a).check();
+    await expect(form.getByRole("button", { name: /^Former le groupe/ })).toBeDisabled(); // deux marques au minimum
+    await list.getByLabel(b).check();
+    await form.getByLabel("Nom du groupe").fill(g);
+    await form.getByLabel("Catégorie du groupe").selectOption("cosmetiques");
+    await form.getByRole("button", { name: "Former le groupe (2)" }).click();
+    await expect(page.getByText(`Groupe « ${g} » formé avec 2 marque(s) (Cosmétiques).`)).toBeVisible();
+    const row = page.getByTestId(`group-${g}`);
+    await expect(row.locator("summary")).toContainText("Cosmétiques");
+    await expect(row.locator("summary")).toContainText(`${a}, ${b}`.split(", ").sort().join(", "));
+    // filtre : le groupe apparaît sous Cosmétiques, ses marques (Renfort) restent sous Renfort
+    await page.getByLabel("Filtrer par catégorie").selectOption("cosmetiques");
+    await expect(row).toBeVisible();
+    await expect(page.getByRole("table", { name: "Marques" })).not.toContainText(a);
+    await page.getByLabel("Filtrer par catégorie").selectOption("");
+    // catégorie du groupe modifiée : les marques gardent la leur
+    await row.locator("summary").click();
+    await row.getByLabel(`Catégorie du groupe ${g}`).selectOption("office");
+    await row.getByRole("button", { name: "Enregistrer", exact: true }).click();
+    await expect(page.getByText(`Groupe ${g} enregistré.`)).toBeVisible();
+    const c = (await j(page, "/catalog")) as { brands: { name: string; category: string | null }[]; groups: { name: string; category: string | null }[] };
+    expect(c.groups.find((x) => x.name === g)!.category).toBe("office");
+    expect(c.brands.filter((x) => x.name === a || x.name === b).map((x) => x.category)).toEqual(["renfort", "renfort"]);
+  } finally {
+    const c = (await j(page, "/catalog")) as { brands: { code: string; name: string }[]; groups: { code: string; name: string }[] };
+    for (const x of c.groups.filter((y) => y.name === g)) await page.request.delete(`${API}/catalog/groups/${encodeURIComponent(x.code)}?confirm=true`, { headers: H });
+    for (const x of c.brands.filter((y) => y.name === a || y.name === b)) await page.request.delete(`${API}/catalog/brands/${encodeURIComponent(x.code)}`, { headers: H });
+  }
+});

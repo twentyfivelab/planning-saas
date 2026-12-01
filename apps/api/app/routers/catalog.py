@@ -43,7 +43,8 @@ def catalog(month: Optional[str] = None, ctx: Ctx = Depends(require("referential
     for r in ctx.db.scalars(select(m.StaffingRequirement)):
         uses[r.template_id] = uses.get(r.template_id, 0) + 1
     brands = {b.code: b for b in ctx.db.scalars(select(m.Brand))}
-    groups = {g.code: g.name for g in ctx.db.scalars(select(m.BrandGroup))}
+    group_rows = {g.code: g for g in ctx.db.scalars(select(m.BrandGroup))}
+    groups = {c: g.name for c, g in group_rows.items()}
     ref = first or date.today().replace(day=1)  # co-branding affiché : celui du mois consulté (sinon du mois en cours)
     exc_by_code: dict = {}
     for x in ctx.db.scalars(select(m.RequirementException).order_by(m.RequirementException.day)):
@@ -81,7 +82,8 @@ def catalog(month: Optional[str] = None, ctx: Ctx = Depends(require("referential
         if b.group_code:
             members.setdefault(b.group_code, []).append(b.code)
     return {"month": first.isoformat() if first else None, "sites": sites, "categories": [{"code": k, "label": v} for k, v in CATEGORIES.items()],
-            "groups": [{"code": c, "name": n, "brands": sorted(members.get(c, []), key=lambda x: norm(brands[x].name))} for c, n in sorted(groups.items(), key=lambda x: norm(x[1]))],
+            "groups": [{"code": c, "name": n, "category": group_rows[c].category, "brands": sorted(members.get(c, []), key=lambda x: norm(brands[x].name))}
+                       for c, n in sorted(groups.items(), key=lambda x: norm(x[1]))],
             "brands": [{"code": b.code, "name": b.name, "group_code": b.group_code, "base_budget_minutes": b.base_budget_minutes, "archived_from": b.archived_from.isoformat() if b.archived_from else None,
                         "archived": bool(b.archived_from and first and b.archived_from <= first), "authorized_employees": n_auth.get(b.code, 0),
                         "cobranding": _cobranding_view(b, brands, ref, both), "base_site_budgets": b.base_site_budgets or {},

@@ -19,7 +19,7 @@ type Animation = { id: string; code: string; brands: { code: string; name: strin
 type SiteRow = { code: string; name: string; archived: boolean; archived_from: string | null; animations: Animation[] };
 type Cobranding = { partner: string | null; partner_name: string | null; share: number; since: string | null; authorized_both: number | null; history: { from: string; partner: string | null; share: number }[] };
 type BrandRow = { code: string; name: string; group_code: string | null; archived: boolean; archived_from: string | null; authorized_employees: number; base_budget_minutes?: number | null; cobranding?: Cobranding; category?: string | null; group_name?: string | null; base_site_budgets?: Record<string, number>; sites?: string[]; animation_sites?: string[]; work_minutes?: number; shift_break_minutes?: number };
-type Group = { code: string; name: string; brands: string[] };
+type Group = { code: string; name: string; category?: string | null; brands: string[] };
 type Catalog = { month: string | null; sites: SiteRow[]; brands: BrandRow[]; groups?: Group[]; categories?: { code: string; label: string }[] };
 const CATEGORY_LABEL: Record<string, string> = { alcool: "Alcool", confiserie: "Confiserie", tabac: "Tabac", cosmetiques: "Cosmétiques", office: "Office", renfort: "Renfort" };
 const CATEGORY_HELP = "Office : travail de bureau. Renfort : autres missions (ex. Atelier S, AGS).";
@@ -29,7 +29,7 @@ const NEW_GROUP = "__new__";
 function GroupPicker({ groups, value, onChange, newName, onNewName, disabled, label = "Groupe" }: { groups: Group[]; value: string; onChange: (v: string) => void; newName: string; onNewName: (v: string) => void; disabled?: boolean; label?: string }) {
   return (<>
     <Field label={label}>{(p) => <Select {...p} value={value} disabled={disabled} onChange={(e) => onChange(e.target.value)}>
-      <option value="">Aucun groupe</option>{groups.map((g) => <option key={g.code} value={g.code}>{g.name}</option>)}<option value={NEW_GROUP}>+ Nouveau groupe…</option></Select>}</Field>
+      <option value="">Aucun groupe</option>{groups.map((g) => <option key={g.code} value={g.code}>{g.name}{g.category ? ` (${CATEGORY_LABEL[g.category]})` : ""}</option>)}<option value={NEW_GROUP}>+ Nouveau groupe…</option></Select>}</Field>
     {value === NEW_GROUP && <Field label="Nom du nouveau groupe">{(p) => <Input {...p} value={newName} maxLength={200} disabled={disabled} onChange={(e) => onNewName(e.target.value)} placeholder="ex. Mondelez" />}</Field>}
   </>);
 }
@@ -96,7 +96,7 @@ export function SitesEditor({ month, canEdit, siteExtras }: { month: string; can
           )}
           {!cat.data ? <div className="skeleton" style={{ height: "12rem" }} aria-hidden="true" /> : (
             <>
-            <GroupsCard groups={groups} brands={cat.data.brands} canEdit={canEdit} run={run} />
+            <GroupsCard groups={groups} brands={cat.data.brands} canEdit={canEdit} run={run} catFilter={catFilter} />
             <Card title="Marques et collaborateurs autorisés" actions={<Field label="Filtrer par catégorie">{(p) => <Select {...p} value={catFilter} onChange={(e) => setCatFilter(e.target.value)}>
               <option value="">Toutes ({cat.data!.brands.length})</option>{Object.entries(CATEGORY_LABEL).map(([k, v]) => <option key={k} value={k}>{v} ({cat.data!.brands.filter((b) => b.category === k).length})</option>)}
               <option value="none">Non classées ({cat.data!.brands.filter((b) => !b.category).length})</option></Select>}</Field>}>
@@ -104,9 +104,9 @@ export function SitesEditor({ month, canEdit, siteExtras }: { month: string; can
                 <thead><tr><th>Marque</th><th>Catégorie</th><th>Groupe</th><th>Durée type</th><th>Sites</th><th>Budget de base (h / mois)</th><th>Collaborateurs autorisés</th><th>Co-branding</th><th>Statut</th><th><span className="sr-only">Actions</span></th></tr></thead>
                 <tbody>{shown.map((b) => (
                   <tr key={b.code}>
-                    <td className="cell-main"><span className="row" style={{ flexWrap: "nowrap" }}><i className="dot" style={{ ["--c" as string]: brandColor(b.code) }} /><strong>{b.name}</strong></span></td>
+                    <td className="cell-main"><span className="row" style={{ flexWrap: "nowrap" }}><i className="dot" style={{ ["--c" as string]: brandColor(b.code) }} /><strong>{b.name}</strong>{b.category && <Badge tone="accent">{CATEGORY_LABEL[b.category]}</Badge>}</span></td>
                     <td data-label="Catégorie">{b.category ? <Badge>{CATEGORY_LABEL[b.category]}</Badge> : <span className="faint">Non classée</span>}</td>
-                    <td data-label="Groupe">{b.group_name ?? <span className="faint">—</span>}</td>
+                    <td data-label="Groupe">{b.group_name ? <>{b.group_name}{(() => { const gc = groups.find((x) => x.code === b.group_code)?.category; return gc ? <span className="faint"> · {CATEGORY_LABEL[gc]}</span> : null; })()}</> : <span className="faint">—</span>}</td>
                     <td data-label="Durée type" className="nowrap">{fmtDuration(b.work_minutes ?? 480)} + {b.shift_break_minutes ?? 60} min</td>
                     <td data-label="Sites"><div className="row">{(b.sites ?? []).map((x) => <Badge key={x}>{x}</Badge>)}{!(b.sites ?? []).length && <span className="faint">Aucun</span>}</div></td>
                     <td data-label="Budget de base"><BaseBudget b={b} canEdit={canEdit && !b.archived} run={run} />
@@ -141,52 +141,70 @@ export function SitesEditor({ month, canEdit, siteExtras }: { month: string; can
   );
 }
 
-/** Groupes de marques : chaque groupe se déplie pour montrer ses marques ; créer, renommer, rattacher d'autres marques, détacher, supprimer.
- *  Indépendant du co-branding (aucun partage d'heures) et des autorisations (aucun accès implicite). */
-function GroupsCard({ groups, brands, canEdit, run }: { groups: Group[]; brands: BrandRow[]; canEdit: boolean; run: (f: () => Promise<unknown>, msg: string) => Promise<void> }) {
-  const [name, setName] = useState("");
+/** Groupes de marques : former un groupe à partir de deux marques ou plus (nom et catégorie choisis), puis à tout moment ajouter ou retirer
+ *  des marques, renommer, changer la catégorie du groupe, le supprimer (ses marques sont conservées). La catégorie d'un groupe et celles
+ *  de ses marques sont indépendantes ; un groupe ne crée ni animation commune ni partage d'heures (co-branding), ni autorisation. */
+function GroupsCard({ groups, brands, canEdit, run, catFilter }: { groups: Group[]; brands: BrandRow[]; canEdit: boolean; run: (f: () => Promise<unknown>, msg: string) => Promise<void>; catFilter: string }) {
+  const [name, setName] = useState(""); const [category, setCategory] = useState(""); const [pick, setPick] = useState<string[]>([]);
   const byCode = new Map(brands.map((b) => [b.code, b]));
+  const shown = groups.filter((g) => !catFilter || (catFilter === "none" ? !g.category : g.category === catFilter));
+  const active = brands.filter((b) => !b.archived);
+  const compose = () => void run(() => api("/catalog/groups", { method: "POST", json: { name: name.trim(), category: category || null, brand_codes: pick } }),
+    `Groupe « ${name.trim()} » formé avec ${pick.length} marque(s)${category ? ` (${CATEGORY_LABEL[category]})` : ""}.`).then(() => { setName(""); setCategory(""); setPick([]); });
   return (
     <Card title={`Groupes de marques (${groups.length})`} eyebrow="Rattachement organisationnel : sans animation commune ni partage d'heures">
       <div className="stack" data-testid="brand-groups">
-        {groups.length === 0 && <p className="muted">Aucun groupe.</p>}
-        {groups.map((g) => <GroupRow key={g.code} g={g} brands={brands} byCode={byCode} canEdit={canEdit} run={run} />)}
-        {canEdit && <form className="row" style={{ alignItems: "flex-end" }} onSubmit={(e) => { e.preventDefault(); if (name.trim()) void run(() => api("/catalog/groups", { method: "POST", json: { name: name.trim() } }), `Groupe « ${name.trim()} » créé.`).then(() => setName("")); }}>
-          <Field label="Nouveau groupe">{(p) => <Input {...p} value={name} maxLength={200} onChange={(e) => setName(e.target.value)} placeholder="ex. Mondelez" />}</Field>
-          <Button type="submit" icon="plus" disabled={!name.trim()}>Créer le groupe</Button>
-        </form>}
+        {shown.length === 0 && <p className="muted">{groups.length ? "Aucun groupe dans cette catégorie." : "Aucun groupe."}</p>}
+        {shown.map((g) => <GroupRow key={g.code} g={g} brands={brands} byCode={byCode} canEdit={canEdit} run={run} />)}
+        {canEdit && (
+          <fieldset className="sheet-section" data-testid="compose-group"><legend className="h2">Former un groupe</legend>
+            <span className="label">Marques à associer (deux ou plus)</span>
+            <ul className="check-list" aria-label="Marques du nouveau groupe">{active.map((b) => (
+              <li key={b.code}><label className="row"><input type="checkbox" checked={pick.includes(b.code)} onChange={(e) => setPick(e.target.checked ? [...pick, b.code] : pick.filter((x) => x !== b.code))} />{b.name}
+                {b.group_name && <span className="faint"> (actuellement : {b.group_name})</span>}</label></li>))}</ul>
+            <div className="row" style={{ alignItems: "flex-end" }}>
+              <Field label="Nom du groupe">{(p) => <Input {...p} value={name} maxLength={200} onChange={(e) => setName(e.target.value)} placeholder="ex. Wella" />}</Field>
+              <Field label="Catégorie du groupe" help={CATEGORY_HELP}>{(p) => <Select {...p} value={category} onChange={(e) => setCategory(e.target.value)}><option value="">Sans catégorie</option>{Object.entries(CATEGORY_LABEL).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</Select>}</Field>
+              <Button variant="primary" icon="plus" disabled={pick.length < 2 || !name.trim()} onClick={compose}>Former le groupe{pick.length ? ` (${pick.length})` : ""}</Button>
+            </div>
+            <p className="help">{pick.length < 2 ? "Sélectionnez au moins deux marques. " : ""}Une marque déjà dans un autre groupe y est remplacée par ce nouveau rattachement. Les catégories des marques ne changent pas.</p>
+          </fieldset>)}
       </div>
     </Card>
   );
 }
 
 function GroupRow({ g, brands, byCode, canEdit, run }: { g: Group; brands: BrandRow[]; byCode: Map<string, BrandRow>; canEdit: boolean; run: (f: () => Promise<unknown>, msg: string) => Promise<void> }) {
-  const [rename, setRename] = useState(g.name); const [pick, setPick] = useState<string[]>([]); const [del, setDel] = useState(false);
-  useEffect(() => setRename(g.name), [g.name]);
+  const [rename, setRename] = useState(g.name); const [category, setCategory] = useState(g.category ?? ""); const [pick, setPick] = useState<string[]>([]); const [del, setDel] = useState(false);
+  useEffect(() => { setRename(g.name); setCategory(g.category ?? ""); }, [g.name, g.category]);
   const path = `/catalog/groups/${encodeURIComponent(g.code)}`;
   const others = brands.filter((b) => b.group_code !== g.code && !b.archived);
+  const dirty = rename.trim() !== g.name || category !== (g.category ?? "");
   return (
     <details className="sheet-section" data-testid={`group-${g.code}`}>
-      <summary><strong>{g.name}</strong> <span className="faint">· {g.brands.length} marque(s){g.brands.length ? ` : ${g.brands.map((c) => byCode.get(c)?.name ?? c).join(", ")}` : ""}</span></summary>
+      <summary><strong>{g.name}</strong> {g.category ? <Badge tone="accent">{CATEGORY_LABEL[g.category]}</Badge> : <span className="faint">sans catégorie</span>}
+        <span className="faint"> · {g.brands.length} marque(s){g.brands.length ? ` : ${g.brands.map((c) => byCode.get(c)?.name ?? c).join(", ")}` : ""}</span></summary>
       <div className="stack" style={{ marginTop: "var(--sp-2)" }}>
         <ul className="stack" style={{ listStyle: "none", margin: 0, padding: 0, gap: "var(--sp-1)" }} aria-label={`Marques du groupe ${g.name}`}>{g.brands.map((c) => (
           <li key={c} className="row spread"><span>{byCode.get(c)?.name ?? c}{byCode.get(c)?.category && <span className="faint"> · {CATEGORY_LABEL[byCode.get(c)!.category!]}</span>}</span>
             {canEdit && <Button size="sm" variant="ghost" aria-label={`Retirer ${byCode.get(c)?.name ?? c} du groupe ${g.name}`} onClick={() => run(() => api(`/catalog/brands/${encodeURIComponent(c)}`, { method: "PATCH", json: { group_code: "" } }), `${byCode.get(c)?.name ?? c} retirée du groupe ${g.name} (la marque est conservée).`)}>Retirer du groupe</Button>}</li>))}</ul>
         {canEdit && <>
           {others.length > 0 && <div className="stack" style={{ gap: "var(--sp-1)" }}>
-            <span className="label">Rattacher d&apos;autres marques</span>
+            <span className="label">Ajouter des marques au groupe</span>
             <ul className="check-list" aria-label={`Marques à rattacher à ${g.name}`}>{others.map((b) => (
               <li key={b.code}><label className="row"><input type="checkbox" checked={pick.includes(b.code)} onChange={(e) => setPick(e.target.checked ? [...pick, b.code] : pick.filter((x) => x !== b.code))} />{b.name}{b.group_name && <span className="faint"> (actuellement : {b.group_name})</span>}</label></li>))}</ul>
             <div className="row"><Button size="sm" disabled={!pick.length} onClick={() => void run(() => api(`${path}/brands`, { method: "POST", json: { brand_codes: pick } }), `${pick.length} marque(s) rattachée(s) à ${g.name}.`).then(() => setPick([]))}>Rattacher {pick.length || ""}</Button></div>
           </div>}
           <div className="row" style={{ alignItems: "flex-end" }}>
             <Field label={`Nom du groupe ${g.name}`}>{(p) => <Input {...p} value={rename} maxLength={200} onChange={(e) => setRename(e.target.value)} />}</Field>
-            <Button size="sm" disabled={!rename.trim() || rename.trim() === g.name} onClick={() => run(() => api(path, { method: "PATCH", json: { name: rename.trim() } }), `Groupe renommé en « ${rename.trim()} ».`)}>Renommer</Button>
+            <Field label={`Catégorie du groupe ${g.name}`}>{(p) => <Select {...p} value={category} onChange={(e) => setCategory(e.target.value)}><option value="">Sans catégorie</option>{Object.entries(CATEGORY_LABEL).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</Select>}</Field>
+            <Button size="sm" disabled={!rename.trim() || !dirty} onClick={() => run(() => api(path, { method: "PATCH", json: { name: rename.trim(), category } }), `Groupe ${rename.trim()} enregistré.`)}>Enregistrer</Button>
             {!del ? <Button size="sm" variant="danger" onClick={() => setDel(true)}>Supprimer le groupe…</Button>
               : <span className="row"><span className="help">{g.brands.length ? `${g.brands.length} marque(s) seront détachées (conservées).` : "Groupe vide."}</span>
                 <Button size="sm" onClick={() => setDel(false)}>Annuler</Button>
                 <Button size="sm" variant="danger" onClick={() => run(() => api(`${path}?confirm=true`, { method: "DELETE" }), `Groupe « ${g.name} » supprimé ; ses marques sont conservées.`)}>Oui, supprimer le groupe</Button></span>}
           </div>
+          <p className="help">La catégorie du groupe ne modifie pas celles de ses marques (et inversement).</p>
         </>}
       </div>
     </details>

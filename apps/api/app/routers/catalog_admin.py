@@ -368,6 +368,14 @@ def apply_duration(code: str, body: ApplyIn, ctx: Ctx = Depends(require("referen
 class GroupIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
     name: str = Field(min_length=1, max_length=200)
+    category: Optional[str] = Field(None, max_length=16)  # catégorie du GROUPE ; ne modifie jamais celle de ses marques
+    brand_codes: List[str] = Field(default_factory=list, max_length=200)  # marques sélectionnées pour former le groupe
+
+
+class GroupPatch(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    name: Optional[str] = Field(None, min_length=1, max_length=200)
+    category: Optional[str] = Field(None, max_length=16)  # "" = sans catégorie
 
 
 def _group(ctx: Ctx, code: str) -> m.BrandGroup:
@@ -379,30 +387,54 @@ def _group(ctx: Ctx, code: str) -> m.BrandGroup:
 
 @router.post("/catalog/groups", status_code=201)
 def create_group(body: GroupIn, ctx: Ctx = Depends(require("referential.write"))):
-    from .catalog import norm
+    """Forme un groupe : nom et catégorie choisis, marques sélectionnées rattachées. Les catégories des marques ne changent pas."""
+    from .catalog import _category, norm
     name = " ".join(body.name.split())
     same = next((g for g in ctx.db.scalars(select(m.BrandGroup)) if norm(name) in (norm(g.name), norm(g.code))), None)
     if same is not None:
         raise HTTPException(409, detail={"code": "exists", "existing": same.code, "message": f"Le groupe « {same.name} » existe déjà."})
-    g = m.BrandGroup(tenant_id=ctx.tenant_id, code=name[:64], name=name)
+    cat = _category(body.category)
+    if len(set(body.brand_codes)) != len(body.brand_codes):
+        raise HTTPException(422, "Une même marque est sélectionnée deux fois.")
+    brands = {b.code: b for b in ctx.db.scalars(select(m.Brand).where(m.Brand.code.in_(body.brand_codes or [""])))}
+    missing = [c for c in body.brand_codes if c not in brands]
+    if missing:
+        raise HTTPException(422, f"Marque(s) inconnue(s) : {', '.join(missing)}")
+    g = m.BrandGroup(tenant_id=ctx.tenant_id, code=name[:64], name=name, category=cat)
     ctx.db.add(g)
     ctx.db.flush()
-    audit(ctx, "catalog.group_create", "brand_group", g.id, {"code": g.code, "name": g.name})
-    return {"code": g.code, "name": g.name, "message": f"Groupe « {g.name} » créé."}
+    moved = {c: brands[c].group_code for c in body.brand_codes if brands[c].group_code}
+    for c in body.brand_codes:
+        brands[c].group_code = g.code  # rattachement seulement : catégorie, autorisations, budgets et animations de la marque inchangés
+    ctx.db.flush()
+    audit(ctx, "catalog.group_create", "brand_group", g.id, {"code": g.code, "name": g.name, "category": cat, "brands": body.brand_codes, "moved_from": moved})
+    n = len(body.brand_codes)
+    return {"code": g.code, "name": g.name, "category": cat, "brands": body.brand_codes,
+            "message": f"Groupe « {g.name} » créé" + (f" avec {n} marque(s)." if n else ".")}
 
 
 @router.patch("/catalog/groups/{code}")
-def rename_group(code: str, body: GroupIn, ctx: Ctx = Depends(require("referential.write"))):
-    """Renommer (le code reste stable : rattachements et règles conservés)."""
-    from .catalog import norm
+def update_group(code: str, body: GroupPatch, ctx: Ctx = Depends(require("referential.write"))):
+    """Renommer (le code reste stable : rattachements et règles conservés) et/ou changer la catégorie du groupe (sans effet sur ses marques)."""
+    from .catalog import _category, norm
     g = _group(ctx, code)
-    name = " ".join(body.name.split())
-    if any(norm(name) in (norm(x.name), norm(x.code)) for x in ctx.db.scalars(select(m.BrandGroup)) if x.code != code):
-        raise HTTPException(409, f"Un groupe « {name} » existe déjà.")
-    before = g.name
-    g.name = name
-    audit(ctx, "catalog.group_update", "brand_group", g.id, {"code": code, "before": before, "after": name})
-    return {"code": g.code, "name": g.name, "message": f"Groupe renommé en « {name} »."}
+    before = {"name": g.name, "category": g.category}
+    msgs = []
+    if body.name is not None:
+        name = " ".join(body.name.split())
+        if any(norm(name) in (norm(x.name), norm(x.code)) for x in ctx.db.scalars(select(m.BrandGroup)) if x.code != code):
+            raise HTTPException(409, f"Un groupe « {name} » existe déjà.")
+        if name != g.name:
+            g.name = name
+            msgs.append(f"renommé en « {name} »")
+    if body.category is not None:
+        cat = _category(body.category)
+        if cat != g.category:
+            g.category = cat
+            msgs.append("catégorie : " + ({"alcool": "Alcool", "confiserie": "Confiserie", "tabac": "Tabac", "cosmetiques": "Cosmétiques",
+                                           "office": "Office", "renfort": "Renfort"}[cat] if cat else "aucune"))
+    audit(ctx, "catalog.group_update", "brand_group", g.id, {"code": code, "before": before, "after": {"name": g.name, "category": g.category}})
+    return {"code": g.code, "name": g.name, "category": g.category, "message": f"Groupe {g.name} : " + (", ".join(msgs) if msgs else "aucun changement") + "."}
 
 
 class GroupBrandsIn(BaseModel):
