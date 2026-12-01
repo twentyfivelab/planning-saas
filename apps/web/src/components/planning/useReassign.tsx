@@ -31,7 +31,7 @@ export function useReassign({ all, emps, refresh, getSchedule }: { all: Assignme
   const [reason, setReason] = useState("");
   const byId = useMemo(() => new Map(emps.map((e) => [e.id, e])), [emps]);
 
-  const commit = useCallback(async (a: Assignment, toId: string, record: boolean, opts: { force?: boolean; move?: boolean; reason?: string } = {}): Promise<boolean> => {
+  const commit = useCallback(async (a: Assignment, toId: string, record: boolean, opts: { force?: boolean; move?: boolean; reason?: string } = {}): Promise<boolean | "problem"> => {
     try {
       // titulaire affiché envoyé : si un autre utilisateur a changé ce shift entre-temps, rien n'est écrasé (refus explicite) ; mêmes
       // contrôles que depuis la journée : règle non dérogeable -> refus ; dérogation -> confirmation ; déjà affecté ce jour-là -> « Déplacer »
@@ -50,7 +50,7 @@ export function useReassign({ all, emps, refresh, getSchedule }: { all: Assignme
     } catch (e: unknown) {
       const msg = errText(e, "erreur inconnue");
       const d = parseDetail(e);
-      if (d && ["needs_move", "needs_confirmation", "blocked", "forbidden"].includes(d.code)) { setProblem(d); setError(""); return false; }
+      if (d && ["needs_move", "needs_confirmation", "blocked", "forbidden", "reason_required"].includes(d.code)) { setProblem(d); setError(""); return "problem"; }
       const stale = e instanceof ApiError && (e.detail as { code?: string } | undefined)?.code === "stale";
       setError(stale ? msg : `Le remplacement n'a pas pu être enregistré (${msg}). L'affectation d'origine est conservée.`);
       if (stale) refresh(); // la nouvelle situation s'affiche aussitôt
@@ -63,8 +63,14 @@ export function useReassign({ all, emps, refresh, getSchedule }: { all: Assignme
     const m = kind === "undo" ? history.current.undo() : history.current.redo(); if (!m) return;
     const list = await getSchedule();
     const a = list.find((x) => x.assignment_id === m.assignmentId); if (!a) return;
-    const ok = await commit(a, kind === "undo" ? m.from : m.to, false);
-    if (ok) toast.push(kind === "undo" ? "Modification annulée : l'affectation précédente est restaurée." : "Modification rétablie.", "info");
+    const toId = kind === "undo" ? m.from : m.to;
+    const ok = await commit(a, toId, false);
+    if (ok === true) toast.push(kind === "undo" ? "Modification annulée : l'affectation précédente est restaurée." : "Modification rétablie.", "info");
+    else if (ok === "problem" && byId.get(toId)) {
+      // le retour demande une confirmation (règle, préférence, dérogation) : la fenêtre habituelle s'ouvre avec les alertes, rien n'est enregistré avant
+      setPending({ a, to: byId.get(toId)!, from: byId.get(a.employee_id) });
+      toast.push(kind === "undo" ? "L'annulation demande votre confirmation : voir les alertes." : "Le rétablissement demande votre confirmation : voir les alertes.", "warn");
+    }
     else { toast.push("L'annulation n'a pas pu être enregistrée. Réessayez.", "bad"); setError(""); }
   }
 
@@ -84,7 +90,7 @@ export function useReassign({ all, emps, refresh, getSchedule }: { all: Assignme
     setSaving(true); setError("");
     const ok = await commit(pending.a, pending.to.id, true, { ...opts, reason });
     setSaving(false);
-    if (ok) { setPending(null); setReason(""); }
+    if (ok === true) { setPending(null); setReason(""); }
   }
 
   const dialog = (

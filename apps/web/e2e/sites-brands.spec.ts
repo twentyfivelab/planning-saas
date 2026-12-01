@@ -179,3 +179,61 @@ test("« Retirer » ne supprime que l'association ; l'arrêt des animations est 
     await page.request.delete(`${API}/catalog/sites/${encodeURIComponent(sc)}`, { headers: H });
   }
 });
+
+test("catégorie et groupe : création, filtre, groupes dépliables, modification et retrait depuis la fiche", async ({ page }) => {
+  const API = process.env.API_URL ?? "http://localhost:8000";
+  const H = { "X-CSRF-Token": (await j(page, "/auth/me")).csrf_token as string };
+  const g = `Groupe essai ${ID}`, b1 = `Confiserie essai ${ID}`, b2 = `Confiserie bis ${ID}`;
+  try {
+    await open(page);
+    await tab(page, "Marques").click();
+    // création : catégorie + nouveau groupe depuis la liste déroulante
+    await page.getByLabel("Nom de la marque (ou marque + boutique)").fill(b1);
+    await page.getByLabel("Catégorie", { exact: true }).selectOption("confiserie");
+    await page.getByLabel("Groupe", { exact: true }).selectOption("__new__");
+    await page.getByLabel("Nom du nouveau groupe").fill(g);
+    await page.getByRole("button", { name: "Ajouter la marque" }).click();
+    await expect(page.getByText(`Marque « ${b1} » créée.`)).toBeVisible();
+    const later = page.getByTestId("integration-modal").getByRole("button", { name: "Décider plus tard" });
+    if (await later.waitFor({ timeout: 4000 }).then(() => true).catch(() => false)) await later.click();
+    // doublon refusé (majuscules et espaces ignorés)
+    await page.getByLabel("Nom de la marque (ou marque + boutique)").fill(`  ${b1.toUpperCase()} `);
+    await page.getByRole("button", { name: "Ajouter la marque" }).click();
+    await expect(page.getByText(/existe déjà/)).toBeVisible();
+    // seconde marque sans groupe, rattachée plus tard depuis la section des groupes
+    await page.getByLabel("Nom de la marque (ou marque + boutique)").fill(b2);
+    await page.getByLabel("Catégorie", { exact: true }).selectOption("confiserie");
+    await page.getByLabel("Groupe", { exact: true }).selectOption("");
+    await page.getByRole("button", { name: "Ajouter la marque" }).click();
+    await expect(page.getByText(`Marque « ${b2} » créée.`)).toBeVisible();
+    if (await later.waitFor({ timeout: 4000 }).then(() => true).catch(() => false)) await later.click();
+    const grp = page.getByTestId(`group-${g}`); // section du groupe (son code = son nom à la création)
+    await grp.locator("summary").click();
+    await grp.getByRole("list", { name: `Marques à rattacher à ${g}` }).getByLabel(b2).check();
+    await grp.getByRole("button", { name: /^Rattacher 1/ }).click();
+    await expect(page.getByText(`1 marque(s) rattachée(s) à ${g}.`)).toBeVisible();
+    await expect(grp.locator("summary")).toContainText(`2 marque(s)`);
+    // filtre par catégorie
+    await page.getByLabel("Filtrer par catégorie").selectOption("confiserie");
+    const table = page.getByRole("table", { name: "Marques" });
+    await expect(table).toContainText(b1); await expect(table).toContainText(b2);
+    await page.getByLabel("Filtrer par catégorie").selectOption("tabac");
+    await expect(table).not.toContainText(b1);
+    await page.getByLabel("Filtrer par catégorie").selectOption("");
+    // fiche : catégorie modifiée, groupe retiré (la marque est conservée)
+    await table.getByRole("row").filter({ hasText: b2 }).getByRole("button", { name: "Paramètres" }).click();
+    const fiche = page.getByTestId("brand-settings");
+    await fiche.getByLabel("Catégorie").selectOption("renfort");
+    await fiche.getByLabel("Groupe", { exact: true }).selectOption("");
+    await fiche.getByRole("button", { name: "Enregistrer", exact: true }).click();
+    await expect(page.getByText(`Marque « ${b2} » enregistrée.`)).toBeVisible();
+    await fiche.getByRole("button", { name: "Fermer" }).click();
+    const c = (await j(page, "/catalog")) as { brands: { name: string; category: string | null; group_code: string | null }[]; groups: { name: string; brands: string[] }[] };
+    expect(c.brands.find((x) => x.name === b2)).toMatchObject({ category: "renfort", group_code: null });
+    expect(c.groups.find((x) => x.name === g)!.brands).toHaveLength(1);
+  } finally {
+    const c = (await j(page, "/catalog")) as { brands: { code: string; name: string }[]; groups: { code: string; name: string }[] };
+    for (const x of c.brands.filter((y) => y.name === b1 || y.name === b2)) await page.request.delete(`${API}/catalog/brands/${encodeURIComponent(x.code)}`, { headers: H });
+    for (const x of c.groups.filter((y) => y.name === g)) await page.request.delete(`${API}/catalog/groups/${encodeURIComponent(x.code)}?confirm=true`, { headers: H });
+  }
+});

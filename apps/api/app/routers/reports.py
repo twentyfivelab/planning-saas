@@ -155,6 +155,20 @@ def finance(month: str, ctx: Ctx = Depends(require("reports.read"))):
     return finance_report(ctx, parse_month(month), has_permission(ctx.user.role, "finance.read"), scope_brands(ctx))
 
 
+def _by_group(ctx: Ctx, base) -> list:
+    """Heures par groupe de marques : somme des minutes IMPUTÉES à chaque marque (la répartition d'un shift, co-branding compris, fait
+    toujours exactement ses minutes effectives) : une heure n'est comptée qu'une fois, dans le groupe de la marque réellement travaillée."""
+    brand_group = {b.code: b.group_code for b in ctx.db.scalars(select(m.Brand)) if b.group_code}
+    names = {g.code: g.name for g in ctx.db.scalars(select(m.BrandGroup))}
+    acc: Dict[str, Dict[str, int]] = defaultdict(lambda: defaultdict(int))
+    for a in base:
+        for b, mi in a.allocations.items():
+            if b in brand_group:
+                acc[brand_group[b]][b] += mi
+    return sorted(({"code": g, "name": names.get(g, g), "minutes": sum(v.values()), "brands": [{"code": b, "minutes": mi} for b, mi in sorted(v.items())]}
+                   for g, v in acc.items()), key=lambda r: -r["minutes"])
+
+
 @router.get("/periods/{pid}/dashboard")
 def dashboard(pid: str, day: Optional[date] = None, ctx: Ctx = Depends(require("planning.read"))):
     """Vue de pilotage du mois : collaborateurs, couverture, remplacements en attente, équité, marques et sites, finances si autorisé."""
@@ -208,6 +222,7 @@ def dashboard(pid: str, day: Optional[date] = None, ctx: Ctx = Depends(require("
             "planning": {"shifts": mx["assignments"] + mx["uncovered_shifts"], "mandatory": mx["mandatory_shifts"], "covered": mx["covered_shifts"], "uncovered": mx["uncovered_shifts"], "uncovered_minutes": mx["uncovered_minutes"],
                          "coverage_rate": mx["coverage_rate"], "pending_replacements": len(pending), "hard_violations": len(hard), "soft_unsatisfied": mx["soft_unsatisfied"], "soft_detail": mx["soft_detail"]},
             "brands": sorted(({"code": k, "minutes": v} for k, v in mx["by_brand"].items()), key=lambda r: -r["minutes"]), "budgets": budgets,
+            "groups": _by_group(ctx, base),
             "sites": sorted(({"code": k, "name": site_names.get(k, k), "minutes": v} for k, v in mx["by_site"].items()), key=lambda r: -r["minutes"]),
             "equity": {"employees": rows, "gap_to_targets_minutes": mx["gap_to_targets_minutes"], "sundays_min": mx["sundays_min"], "sundays_max": mx["sundays_max"], "max_consecutive": mx["max_consecutive"]},
             "finance": totals, "objective": mx["objective"]}

@@ -360,3 +360,87 @@ def apply_duration(code: str, body: ApplyIn, ctx: Ctx = Depends(require("referen
     ctx.db.flush()
     audit(ctx, "catalog.brand_duration_apply", "brand", b.id, {"code": code, "from": first.isoformat(), "changed": changed})
     return {"changed": len(changed), "message": f"{len(changed)} animation(s) de {b.name} mise(s) à jour à partir de ce mois ; les mois précédents ne changent pas."}
+
+
+# ------------------------------------------------------------------------------------------------------------------ groupes de marques
+# Un groupe est un rattachement ORGANISATIONNEL (ex. Mondelez : Milka, Toblerone) : aucune animation commune, aucun partage d'heures
+# (co-branding), aucune autorisation ni budget implicites. Une règle d'horaires portée par le groupe s'applique à ses marques.
+class GroupIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    name: str = Field(min_length=1, max_length=200)
+
+
+def _group(ctx: Ctx, code: str) -> m.BrandGroup:
+    g = ctx.db.scalar(select(m.BrandGroup).where(m.BrandGroup.code == code))
+    if g is None:
+        raise HTTPException(404, "Groupe inconnu")
+    return g
+
+
+@router.post("/catalog/groups", status_code=201)
+def create_group(body: GroupIn, ctx: Ctx = Depends(require("referential.write"))):
+    from .catalog import norm
+    name = " ".join(body.name.split())
+    same = next((g for g in ctx.db.scalars(select(m.BrandGroup)) if norm(name) in (norm(g.name), norm(g.code))), None)
+    if same is not None:
+        raise HTTPException(409, detail={"code": "exists", "existing": same.code, "message": f"Le groupe « {same.name} » existe déjà."})
+    g = m.BrandGroup(tenant_id=ctx.tenant_id, code=name[:64], name=name)
+    ctx.db.add(g)
+    ctx.db.flush()
+    audit(ctx, "catalog.group_create", "brand_group", g.id, {"code": g.code, "name": g.name})
+    return {"code": g.code, "name": g.name, "message": f"Groupe « {g.name} » créé."}
+
+
+@router.patch("/catalog/groups/{code}")
+def rename_group(code: str, body: GroupIn, ctx: Ctx = Depends(require("referential.write"))):
+    """Renommer (le code reste stable : rattachements et règles conservés)."""
+    from .catalog import norm
+    g = _group(ctx, code)
+    name = " ".join(body.name.split())
+    if any(norm(name) in (norm(x.name), norm(x.code)) for x in ctx.db.scalars(select(m.BrandGroup)) if x.code != code):
+        raise HTTPException(409, f"Un groupe « {name} » existe déjà.")
+    before = g.name
+    g.name = name
+    audit(ctx, "catalog.group_update", "brand_group", g.id, {"code": code, "before": before, "after": name})
+    return {"code": g.code, "name": g.name, "message": f"Groupe renommé en « {name} »."}
+
+
+class GroupBrandsIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    brand_codes: List[str] = Field(min_length=1, max_length=200)
+
+
+@router.post("/catalog/groups/{code}/brands")
+def attach_brands(code: str, body: GroupBrandsIn, ctx: Ctx = Depends(require("referential.write"))):
+    """Rattache une ou plusieurs marques au groupe (une marque n'appartient qu'à un groupe : son ancien rattachement est remplacé)."""
+    g = _group(ctx, code)
+    brands = {b.code: b for b in ctx.db.scalars(select(m.Brand).where(m.Brand.code.in_(body.brand_codes)))}
+    missing = [c for c in body.brand_codes if c not in brands]
+    if missing:
+        raise HTTPException(422, f"Marque(s) inconnue(s) : {', '.join(missing)}")
+    moved = {c: brands[c].group_code for c in body.brand_codes if brands[c].group_code not in (None, code)}
+    for c in body.brand_codes:
+        brands[c].group_code = code
+    ctx.db.flush()
+    audit(ctx, "catalog.group_attach", "brand_group", g.id, {"code": code, "brands": body.brand_codes, "moved_from": moved})
+    return {"attached": body.brand_codes, "message": f"{len(body.brand_codes)} marque(s) rattachée(s) à {g.name}."}
+
+
+@router.delete("/catalog/groups/{code}")
+def delete_group(code: str, confirm: bool = False, ctx: Ctx = Depends(require("referential.write"))):
+    """Supprime le groupe ; ses marques sont conservées, simplement détachées (après confirmation). Refusé si une règle d'horaires
+    porte sur ce groupe (elle perdrait son périmètre)."""
+    g = _group(ctx, code)
+    rules = ctx.db.scalar(select(func.count()).select_from(m.ShiftTemplate).where(m.ShiftTemplate.scope_type == "group", m.ShiftTemplate.scope_code == code)) or 0
+    if rules:
+        raise HTTPException(409, f"{rules} horaire(s) autorisé(s) portent sur le groupe {g.name} : modifiez-les avant de supprimer le groupe.")
+    members = list(ctx.db.scalars(select(m.Brand).where(m.Brand.group_code == code)))
+    if members and not confirm:
+        raise HTTPException(409, detail={"code": "needs_confirmation", "brands": [b.name for b in members],
+                                         "message": f"{len(members)} marque(s) seront détachées du groupe (elles sont conservées)."})
+    for b in members:
+        b.group_code = None
+    ctx.db.delete(g)
+    ctx.db.flush()
+    audit(ctx, "catalog.group_delete", "brand_group", g.id, {"code": code, "name": g.name, "detached": [b.code for b in members]})
+    return {"deleted": code, "message": f"Groupe « {g.name} » supprimé ; {len(members)} marque(s) conservée(s) sans groupe."}

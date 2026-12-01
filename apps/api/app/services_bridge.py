@@ -325,13 +325,17 @@ def build_input(db: Session, period: m.PlanningPeriod, cfg_overrides: Optional[d
     # horaires autorisés par boutique / marque (modèles de shifts à portée) -> contrôle et catégories matin/middle/soir
     allowed: Dict[str, list] = defaultdict(list)
     group_brands: Dict[str, list] = defaultdict(list)
+    cat_brands: Dict[str, list] = defaultdict(list)  # horaires autorisés portés par une catégorie (ex. Alcool) : marques de la catégorie
     for b in brands.values():
         if b.group_code:
             group_brands[b.group_code].append(b.code)
+        if b.category:
+            cat_brands[b.category].append(b.code)
     for t in templates.values():
         if not t.scope_code:
             continue
-        keys = [t.scope_code] + (group_brands.get(t.scope_code, []) if t.scope_type == "group" else [])
+        keys = ([] if t.scope_type == "category" else [t.scope_code]) + (group_brands.get(t.scope_code, []) if t.scope_type == "group" else []) \
+            + (cat_brands.get(t.scope_code, []) if t.scope_type == "category" else [])
         for k in keys:
             if (t.start_time, t.end_time) not in allowed[k]:
                 allowed[k].append((t.start_time, t.end_time))
@@ -469,9 +473,10 @@ def brand_schedules(db: Session) -> Dict[str, list]:
     for b in _all(db, m.Brand):
         sites = brand_sites.get(b.code, [])
         keys = set(sites) | {b.code} | ({b.group_code} if b.group_code else set()) | {f"{b.code}@{x}" for x in sites}
+        cats = {b.category} if b.category else set()
         seen, lst = set(), []
         for t in templates:
-            if t.scope_code in keys and (t.start_time, t.end_time) not in seen:
+            if ((t.scope_type == "category" and t.scope_code in cats) or (t.scope_type != "category" and t.scope_code in keys)) and (t.start_time, t.end_time) not in seen:
                 seen.add((t.start_time, t.end_time))
                 site = t.scope_code if t.scope_type == "site" else t.scope_code.split("@", 1)[1] if t.scope_type == "pair" else (sites[0] if sites else b.code)
                 lst.append({"template_id": str(t.id), "template": t.code, "start": t.start_time.isoformat(), "end": t.end_time.isoformat(),

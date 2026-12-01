@@ -111,7 +111,14 @@ test("8. l'action « Annuler » de la notification restaure l'affectation préc�
   await expect(page.getByText(/Shift réaffecté à/)).toBeVisible();
   expect(await owner(page)).toBe(other.id);
   await page.getByRole("region", { name: "Notifications" }).getByRole("button", { name: "Annuler" }).click();
-  await expect(page.getByText(/Modification annulée/)).toBeVisible();
+  // soit restauré directement, soit (si le retour déclenche une alerte) la confirmation habituelle s'ouvre avec les alertes
+  const done = page.getByText(/Modification annulée/), ask = dialog(page).getByRole("alertdialog");
+  await expect(done.or(ask).first()).toBeVisible();
+  if (await ask.isVisible()) {
+    const motive = ask.getByLabel(/Motif de la dérogation/);
+    if (await motive.isVisible().catch(() => false)) await motive.fill("annulation e2e");
+    await ask.getByRole("button", { name: "Accepter quand même" }).click();
+  }
   await expect.poll(() => owner(page)).toBe(target.employee_id);
 });
 

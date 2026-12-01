@@ -12,6 +12,7 @@ export type Pilot = {
   planning: { shifts: number; mandatory: number; covered: number; uncovered: number; uncovered_minutes: number; coverage_rate: number | null; pending_replacements: number; hard_violations: number; soft_unsatisfied: number; soft_detail: Record<string, number> };
   brands: { code: string; minutes: number }[]; budgets: { brand: string; target_minutes: number; planned_minutes: number; remaining_minutes: number; strict: boolean }[];
   sites: { code: string; name: string; minutes: number }[];
+  groups?: { code: string; name: string; minutes: number; brands: { code: string; minutes: number }[] }[];
   equity: { employees: EmpRow[]; gap_to_targets_minutes: number; sundays_min: number; sundays_max: number; max_consecutive: number };
   finance: { planned_minutes: number; actual_minutes: number; validated_minutes: number; cost_planned_cents?: number | null; cost_actual_cents?: number | null; billable_planned_cents?: number | null; margin_planned_cents?: number | null; complete?: boolean } | null;
 };
@@ -39,6 +40,9 @@ export function Pilotage({ periodId }: { periodId: string }) {
         <Card title="Heures par site" eyebrow="Travail effectif">
           {d.sites.length ? <BarList data={d.sites.map((s) => ({ key: s.code, label: s.name, value: s.minutes / 60, max: maxSite / 60, right: fmtH(s.minutes) }))} /> : <EmptyState icon="briefcase" title="Aucune heure">Aucun shift planifié.</EmptyState>}
         </Card>
+        {(d.groups?.length ?? 0) > 0 && <Card title="Heures par groupe de marques" eyebrow="Chaque heure comptée une seule fois, dans le groupe de la marque travaillée">
+          <BarList data={d.groups!.map((g) => ({ key: g.code, label: `${g.name} (${g.brands.map((b) => b.code).join(", ")})`, value: g.minutes / 60, max: Math.max(...d.groups!.map((x) => x.minutes)) / 60, right: fmtH(g.minutes) }))} />
+        </Card>}
         <Card title="Budgets restants" eyebrow="Planifié / budget">
           {d.budgets.length ? <BarList data={d.budgets.map((b) => ({ key: b.brand, label: b.brand, value: b.planned_minutes / 60, max: Math.max(1, b.target_minutes) / 60, color: brandColor(b.brand), right: `reste ${fmtH(b.remaining_minutes)}` }))} /> : <EmptyState icon="wallet" title="Aucun budget ce mois">Saisissez les budgets dans l&apos;assistant du mois.</EmptyState>}
         </Card>

@@ -43,6 +43,7 @@ def catalog(month: Optional[str] = None, ctx: Ctx = Depends(require("referential
     for r in ctx.db.scalars(select(m.StaffingRequirement)):
         uses[r.template_id] = uses.get(r.template_id, 0) + 1
     brands = {b.code: b for b in ctx.db.scalars(select(m.Brand))}
+    groups = {g.code: g.name for g in ctx.db.scalars(select(m.BrandGroup))}
     ref = first or date.today().replace(day=1)  # co-branding affiché : celui du mois consulté (sinon du mois en cours)
     exc_by_code: dict = {}
     for x in ctx.db.scalars(select(m.RequirementException).order_by(m.RequirementException.day)):
@@ -75,14 +76,20 @@ def catalog(month: Optional[str] = None, ctx: Ctx = Depends(require("referential
               "archived": bool(s.archived_from and first and s.archived_from <= first),
               "animations": sorted(anim.get(s.code, []), key=lambda a: (a["brands"][0]["name"] if a["brands"] else "", a["start"]))}
              for s in ctx.db.scalars(select(m.Site).order_by(m.Site.name))]
-    return {"month": first.isoformat() if first else None, "sites": sites,
+    members: dict = {}
+    for b in brands.values():
+        if b.group_code:
+            members.setdefault(b.group_code, []).append(b.code)
+    return {"month": first.isoformat() if first else None, "sites": sites, "categories": [{"code": k, "label": v} for k, v in CATEGORIES.items()],
+            "groups": [{"code": c, "name": n, "brands": sorted(members.get(c, []), key=lambda x: norm(brands[x].name))} for c, n in sorted(groups.items(), key=lambda x: norm(x[1]))],
             "brands": [{"code": b.code, "name": b.name, "group_code": b.group_code, "base_budget_minutes": b.base_budget_minutes, "archived_from": b.archived_from.isoformat() if b.archived_from else None,
                         "archived": bool(b.archived_from and first and b.archived_from <= first), "authorized_employees": n_auth.get(b.code, 0),
                         "cobranding": _cobranding_view(b, brands, ref, both), "base_site_budgets": b.base_site_budgets or {},
                         "sites": sorted(assoc.get(b.code, set())),  # associations explicites uniquement
                         "animation_sites": sorted({s for s, lst in anim.items() for a in lst if b.code in [x["code"] for x in a["brands"]]}),
-                        "work_minutes": b.work_minutes, "shift_break_minutes": b.shift_break_minutes}
-                       for b in sorted(brands.values(), key=lambda x: (x.group_code or "~", x.name))]}
+                        "work_minutes": b.work_minutes, "shift_break_minutes": b.shift_break_minutes,
+                        "category": b.category, "group_name": groups.get(b.group_code) if b.group_code else None}
+                       for b in sorted(brands.values(), key=lambda x: norm(x.name))]}
 
 
 def _exc_view(x, t):
@@ -178,30 +185,80 @@ def patch_site(code: str, body: SitePatch, ctx: Ctx = Depends(require("referenti
     return {"code": s.code, "name": s.name, "archived_from": s.archived_from.isoformat() if s.archived_from else None}
 
 
+CATEGORIES = {"alcool": "Alcool", "confiserie": "Confiserie", "tabac": "Tabac", "cosmetiques": "Cosmétiques", "office": "Office", "renfort": "Renfort"}
+
+
+def norm(name: str) -> str:
+    """Comparaison des noms sans tenir compte des majuscules, des accents ni des espaces (« Estée  Lauder » = « estee lauder »)."""
+    s = unicodedata.normalize("NFKD", name or "")
+    s = "".join(c for c in s if not unicodedata.combining(c))
+    return " ".join(s.casefold().split())
+
+
+def _same_brand(ctx: Ctx, name: str, but: Optional[str] = None) -> Optional[m.Brand]:
+    key = norm(name)
+    return next((b for b in ctx.db.scalars(select(m.Brand)) if b.code != but and key in (norm(b.name), norm(b.code))), None)
+
+
+def resolve_group(ctx: Ctx, group_code: Optional[str], new_group: Optional[str]) -> Optional[str]:
+    """Groupe existant (par son code), nouveau groupe (créé s'il n'existe pas déjà sous un nom équivalent), ou aucun ("" / None)."""
+    if new_group and new_group.strip():
+        key = norm(new_group)
+        g = next((x for x in ctx.db.scalars(select(m.BrandGroup)) if key in (norm(x.name), norm(x.code))), None)
+        if g is None:
+            g = m.BrandGroup(tenant_id=ctx.tenant_id, code=new_group.strip()[:64], name=new_group.strip()[:200])
+            ctx.db.add(g)
+            ctx.db.flush()
+            audit(ctx, "catalog.group_create", "brand_group", g.id, {"code": g.code, "name": g.name})
+        return g.code
+    if not group_code:
+        return None
+    if ctx.db.scalar(select(m.BrandGroup).where(m.BrandGroup.code == group_code)) is None:
+        raise HTTPException(422, f"Groupe inconnu : {group_code}")
+    return group_code
+
+
+def _category(v: Optional[str]) -> Optional[str]:
+    if v in (None, ""):
+        return None
+    if v not in CATEGORIES:
+        raise HTTPException(422, f"Catégorie inconnue : {v} (choix : {', '.join(CATEGORIES.values())}).")
+    return v
+
+
 class BrandIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
     name: str = Field(min_length=1, max_length=200)
-    group_code: Optional[str] = Field(None, max_length=64)
+    group_code: Optional[str] = Field(None, max_length=64)  # groupe existant ; vide = aucun
+    new_group: Optional[str] = Field(None, max_length=200)  # ou nouveau groupe, créé à la volée
+    category: Optional[str] = Field(None, max_length=16)
     base_budget_hours: Optional[float] = Field(None, ge=0, le=10000)  # budget de base par mois (heures de travail effectif)
 
 
 @router.post("/catalog/brands", status_code=201)
 def create_brand(body: BrandIn, ctx: Ctx = Depends(require("referential.write"))):
-    code = body.name.strip()[:64]
-    if ctx.db.scalar(select(m.Brand).where(m.Brand.code == code)) is not None:
-        raise HTTPException(409, f"La marque {code} existe déjà.")
-    b = m.Brand(tenant_id=ctx.tenant_id, code=code, name=body.name.strip(), group_code=(body.group_code or None), active_weekdays=[],
+    """Nouvelle marque. Refusée si une marque équivalente existe (majuscules, accents et espaces ignorés) : jamais de doublon."""
+    name = " ".join(body.name.split())
+    code = name[:64]
+    same = _same_brand(ctx, name)
+    if same is not None:
+        raise HTTPException(409, detail={"code": "exists", "existing": same.code, "message": f"La marque « {same.name} » existe déjà."})
+    cat = _category(body.category)
+    group = resolve_group(ctx, body.group_code, body.new_group)
+    b = m.Brand(tenant_id=ctx.tenant_id, code=code, name=name, group_code=group, category=cat, active_weekdays=[],
                 base_budget_minutes=round(body.base_budget_hours * 60) if body.base_budget_hours is not None else None)
     ctx.db.add(b)
     ctx.db.flush()
-    audit(ctx, "catalog.brand_create", "brand", b.id, {"code": code, "group": b.group_code, "base_budget_minutes": b.base_budget_minutes})
-    return {"code": b.code, "name": b.name, "group_code": b.group_code, "base_budget_minutes": b.base_budget_minutes}
+    audit(ctx, "catalog.brand_create", "brand", b.id, {"code": code, "group": b.group_code, "category": cat, "base_budget_minutes": b.base_budget_minutes})
+    return {"code": b.code, "name": b.name, "group_code": b.group_code, "category": b.category, "base_budget_minutes": b.base_budget_minutes}
 
 
 class BrandPatch(BaseModel):
     model_config = ConfigDict(extra="forbid")
     name: Optional[str] = Field(None, min_length=1, max_length=200)
-    group_code: Optional[str] = Field(None, max_length=64)
+    group_code: Optional[str] = Field(None, max_length=64)  # "" = retirer le rattachement (la marque est conservée)
+    new_group: Optional[str] = Field(None, max_length=200)
+    category: Optional[str] = Field(None, max_length=16)  # "" = non classée
     archived_from: Optional[str] = None
     base_budget_hours: Optional[float] = Field(None, ge=0, le=10000)
     clear_base_budget: bool = False
@@ -216,7 +273,7 @@ def patch_brand(code: str, body: BrandPatch, ctx: Ctx = Depends(require("referen
     b = ctx.db.scalar(select(m.Brand).where(m.Brand.code == code))
     if b is None:
         raise HTTPException(404, "Marque inconnue")
-    before = {"name": b.name, "group_code": b.group_code, "archived_from": b.archived_from.isoformat() if b.archived_from else None,
+    before = {"name": b.name, "group_code": b.group_code, "category": b.category, "archived_from": b.archived_from.isoformat() if b.archived_from else None,
               "base_budget_minutes": b.base_budget_minutes}
     if body.clear_base_budget:
         b.base_budget_minutes = None
@@ -250,13 +307,18 @@ def patch_brand(code: str, body: BrandPatch, ctx: Ctx = Depends(require("referen
     if body.name is not None:
         if not body.name.strip():
             raise HTTPException(422, "Le nom de la marque ne peut pas être vide.")
-        b.name = body.name.strip()
-    if body.group_code is not None:
-        b.group_code = body.group_code or None
+        same = _same_brand(ctx, body.name, but=b.code)
+        if same is not None:
+            raise HTTPException(409, detail={"code": "exists", "existing": same.code, "message": f"La marque « {same.name} » existe déjà."})
+        b.name = " ".join(body.name.split())
+    if body.group_code is not None or body.new_group:
+        b.group_code = resolve_group(ctx, body.group_code, body.new_group)  # rattachement organisationnel seulement
+    if body.category is not None:
+        b.category = _category(body.category)
     if body.archived_from is not None:
         b.archived_from = parse_month(body.archived_from) if body.archived_from else None
     audit(ctx, "catalog.brand_update", "brand", b.id, {"code": code, "before": before, "after": body.model_dump(exclude_none=True)})
-    return {"code": b.code, "name": b.name, "group_code": b.group_code, "base_budget_minutes": b.base_budget_minutes,
+    return {"code": b.code, "name": b.name, "group_code": b.group_code, "category": b.category, "base_budget_minutes": b.base_budget_minutes,
             "work_minutes": b.work_minutes, "shift_break_minutes": b.shift_break_minutes}
 
 

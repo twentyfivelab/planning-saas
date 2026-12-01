@@ -191,7 +191,7 @@ class TemplateIn(S):
     tag: str = Field("day", pattern="^(open|day|mid|close)$")
     is_hypothesis: bool = False
     hypothesis_note: Optional[str] = Field(None, max_length=300)
-    scope_type: Optional[Literal["site", "brand", "group", "pair"]] = None
+    scope_type: Optional[Literal["site", "brand", "group", "category", "pair"]] = None
     scope_code: Optional[str] = Field(None, max_length=64)
 
     @model_validator(mode="after")

@@ -302,10 +302,14 @@ def _allowed_schedules(ctx: Ctx, sh: m.Shift) -> list:
     brands = {r.brand_code for r in ctx.db.scalars(
         select(m.BrandAllocation).join(m.Assignment, m.Assignment.id == m.BrandAllocation.assignment_id)
         .where(m.Assignment.shift_id == sh.id))}
-    groups = {b.group_code for b in ctx.db.scalars(select(m.Brand).where(m.Brand.code.in_(brands))) if b.group_code} if brands else set()
+    rows = list(ctx.db.scalars(select(m.Brand).where(m.Brand.code.in_(brands)))) if brands else []
+    groups = {b.group_code for b in rows if b.group_code}
+    cats = {b.category for b in rows if b.category}
     keys = {sh.site_code} | brands | groups | {f"{b}@{sh.site_code}" for b in brands}
     out = []
-    for t in ctx.db.scalars(select(m.ShiftTemplate).where(m.ShiftTemplate.scope_code.in_(keys)).order_by(m.ShiftTemplate.start_time)):
+    for t in ctx.db.scalars(select(m.ShiftTemplate).where(m.ShiftTemplate.scope_code.in_(keys | cats)).order_by(m.ShiftTemplate.start_time)):
+        if (t.scope_type == "category") != (t.scope_code in cats and t.scope_code not in keys):
+            continue  # une catégorie ne vaut que pour un modèle de portée « catégorie » (et réciproquement)
         out.append({"template": t.code, "start": t.start_time.isoformat(), "end": t.end_time.isoformat(),
                     "break_minutes": t.break_minutes, "scope": t.scope_code})
     seen, uniq = set(), []

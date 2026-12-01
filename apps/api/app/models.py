@@ -145,7 +145,9 @@ class Brand(TenantOwned, Base):
     code: Mapped[str] = mapped_column(String(64))
     name: Mapped[str] = mapped_column(String(200))
     active_weekdays: Mapped[Any] = mapped_column(JSONB, default=list)  # jours de fonctionnement
-    group_code: Mapped[Optional[str]] = mapped_column(String(64))  # ex. COSMETIQUE
+    group_code: Mapped[Optional[str]] = mapped_column(String(64))  # code d'un groupe (`brand_groups`) : rattachement organisationnel, sans effet sur les heures
+    # catégorie d'activité : alcool | confiserie | tabac | cosmetiques | office (travail de bureau) | renfort (autres missions)
+    category: Mapped[Optional[str]] = mapped_column(String(16))
     archived_from: Mapped[Optional[date]] = mapped_column(Date)  # code stable ; archivage à partir d'un mois, historique conservé
     # budget de base (travail effectif par mois) : prérempli dans le budget de chaque NOUVEAU mois, ajustable mois par mois ; NULL = non renseigné
     base_budget_minutes: Mapped[Optional[int]] = mapped_column(Integer)
@@ -162,7 +164,17 @@ class Brand(TenantOwned, Base):
     __table_args__ = (UniqueConstraint("tenant_id", "code"),
                       CheckConstraint("work_minutes BETWEEN 60 AND 720 AND work_minutes % 15 = 0", name="ck_brand_work_minutes"),
                       CheckConstraint("shift_break_minutes BETWEEN 0 AND 180 AND shift_break_minutes % 5 = 0", name="ck_brand_break_minutes"),
-                      CheckConstraint("work_minutes + shift_break_minutes <= 840", name="ck_brand_presence"))
+                      CheckConstraint("work_minutes + shift_break_minutes <= 840", name="ck_brand_presence"),
+                      CheckConstraint("category IS NULL OR category IN ('alcool','confiserie','tabac','cosmetiques','office','renfort')", name="ck_brand_category"))
+
+
+class BrandGroup(TenantOwned, Base):
+    """Groupe de marques (ex. Mondelez : Milka, Toblerone). Enregistrement DISTINCT d'une marque, même à nom égal ; indépendant du
+    co-branding : aucune animation commune, aucun partage d'heures, aucune autorisation ni budget implicites."""
+    __tablename__ = "brand_groups"
+    code: Mapped[str] = mapped_column(String(64))
+    name: Mapped[str] = mapped_column(String(200))
+    __table_args__ = (UniqueConstraint("tenant_id", "code"),)
 
 
 class BrandSite(TenantOwned, Base):
